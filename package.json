@@ -1,0 +1,33 @@
+{
+  "name": "ecotrack-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "NODE_ENV=production node server.js",
+    "build": "vite build react-app --config react-app/vite.config.js",
+    "preview": "vite preview react-app --config react-app/vite.config.js",
+    "clean": "rm -rf react-app/dist dist",
+    "lint": "node --check server.js && node --check react-app/vite.config.js && node --check react-app/src/hooks/useAuth.js && node --check react-app/src/hooks/useFormValidation.js && node --check react-app/src/hooks/useTheme.js && node --check react-app/src/lib/apiClient.js && node --check react-app/src/services/authService.js && node --check react-app/src/services/categoryService.js && node --check react-app/src/services/pickupService.js && node --check react-app/src/services/partnerService.js && node --check react-app/src/services/recyclerService.js && node --check react-app/src/services/adminService.js && node --check react-app/src/services/notificationService.js && node --check react-app/src/utils/deviceItems.js && node --check react-app/src/utils/sampleData.js && node --check react-app/src/utils/validators.js && node --check backend/src/server.js && node --check backend/src/app.js && node --check backend/src/config/env.js && node --check backend/src/config/db.js && node --check backend/src/middleware/authMiddleware.js && node --check backend/src/middleware/rateLimitMiddleware.js && node --check backend/src/middleware/errorMiddleware.js && node --check backend/src/routes/healthRoutes.js && node --check backend/src/routes/categoryRoutes.js && node --check backend/src/routes/bootstrapRoutes.js && node --check backend/src/routes/authRoutes.js && node --check backend/src/routes/pickupRoutes.js && node --check backend/src/routes/partnerRoutes.js && node --check backend/src/routes/recyclingRoutes.js && node --check backend/src/routes/eprRoutes.js && node --check backend/src/routes/adminRoutes.js && node --check backend/src/routes/notificationRoutes.js && node --check backend/src/controllers/bootstrapController.js && node --check backend/src/controllers/authController.js && node --check backend/src/controllers/pickupController.js && node --check backend/src/controllers/partnerController.js && node --check backend/src/controllers/recyclingController.js && node --check backend/src/controllers/eprController.js && node --check backend/src/controllers/adminController.js && node --check backend/src/controllers/notificationController.js && node --check backend/src/services/bootstrapAdminService.js && node --check backend/src/services/authService.js && node --check backend/src/services/pickupService.js && node --check backend/src/services/partnerService.js && node --check backend/src/services/recyclingService.js && node --check backend/src/services/eprService.js && node --check backend/src/services/adminServiceCore.js && node --check backend/src/services/adminService.js && node --check backend/src/services/adminLogisticsService.js && node --check backend/src/services/dispatchService.js && node --check backend/src/services/notificationService.js && node --check backend/src/utils/constants.js && node --check backend/src/utils/validators.js && node --check backend/src/utils/deviceItems.js && node --check backend/src/utils/geo.js && node --check backend/src/utils/pickupValidators.js && node --check backend/src/utils/partnerValidators.js && node --check backend/src/utils/recyclingValidators.js && node --check backend/src/utils/eprValidators.js && node --check backend/src/utils/adminValidators.js && node --check backend/scripts/bootstrapAdmin.js && node --check backend/tests/bootstrapAdmin.test.js && node --check backend/tests/multiAdminPromotion.test.js && node --check backend/tests/deviceItems.test.js && node --check backend/tests/pickupValidation.test.js && node --check backend/tests/partnerValidation.test.js && node --check backend/tests/recyclingEprValidation.test.js && node --check backend/tests/adminStage7.test.js && node --check backend/tests/stage9Logistics.test.js"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "jsonwebtoken": "^9.0.3",
+    "lucide-react": "^0.546.0",
+    "pg": "^8.23.1",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "react-router-dom": "^7.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0"
+  }
+}

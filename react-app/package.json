@@ -1,0 +1,24 @@
+{
+  "name": "ecotrack-react-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "node --check vite.config.js && node --check src/hooks/useFormValidation.js && node --check src/hooks/useTheme.js && node --check src/lib/apiClient.js && node --check src/services/pickupService.js && node --check src/utils/sampleData.js && node --check src/utils/validators.js"
+  },
+  "dependencies": {
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "react-router-dom": "^7.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0"
+  }
+}

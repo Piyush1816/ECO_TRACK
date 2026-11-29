@@ -1,0 +1,24 @@
+{
+  "name": "ecotrack-backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "EcoTrack Node.js + Express.js + PostgreSQL REST API backend",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "bootstrap:admin": "node scripts/bootstrapAdmin.js",
+    "test": "node --test tests/*.test.js",
+    "lint": "node --check src/server.js && node --check src/app.js && node --check src/config/env.js && node --check src/config/db.js && node --check src/middleware/authMiddleware.js && node --check src/middleware/rateLimitMiddleware.js && node --check src/middleware/errorMiddleware.js && node --check src/routes/healthRoutes.js && node --check src/routes/categoryRoutes.js && node --check src/routes/bootstrapRoutes.js && node --check src/routes/authRoutes.js && node --check src/routes/pickupRoutes.js && node --check src/routes/partnerRoutes.js && node --check src/routes/recyclingRoutes.js && node --check src/routes/eprRoutes.js && node --check src/routes/adminRoutes.js && node --check src/routes/notificationRoutes.js && node --check src/controllers/bootstrapController.js && node --check src/controllers/authController.js && node --check src/controllers/pickupController.js && node --check src/controllers/partnerController.js && node --check src/controllers/recyclingController.js && node --check src/controllers/eprController.js && node --check src/controllers/adminController.js && node --check src/controllers/notificationController.js && node --check src/services/bootstrapAdminService.js && node --check src/services/authService.js && node --check src/services/pickupService.js && node --check src/services/partnerService.js && node --check src/services/recyclingService.js && node --check src/services/eprService.js && node --check src/services/adminServiceCore.js && node --check src/services/adminService.js && node --check src/services/adminLogisticsService.js && node --check src/services/dispatchService.js && node --check src/services/notificationService.js && node --check src/utils/constants.js && node --check src/utils/validators.js && node --check src/utils/deviceItems.js && node --check src/utils/geo.js && node --check src/utils/pickupValidators.js && node --check src/utils/partnerValidators.js && node --check src/utils/recyclingValidators.js && node --check src/utils/eprValidators.js && node --check src/utils/adminValidators.js && node --check scripts/bootstrapAdmin.js && node --check tests/bootstrapAdmin.test.js && node --check tests/multiAdminPromotion.test.js && node --check tests/deviceItems.test.js && node --check tests/pickupValidation.test.js && node --check tests/partnerValidation.test.js && node --check tests/recyclingEprValidation.test.js && node --check tests/adminStage7.test.js && node --check tests/stage9Logistics.test.js"
+  },
+  "dependencies": {
+    "bcrypt": "^5.1.1",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.14.1"
+  }
+}

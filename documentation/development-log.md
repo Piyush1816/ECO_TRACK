@@ -1,0 +1,54 @@
+# EcoTrack – Development Log
+
+## Milestone 1: Project Initialization & React UI
+- Created canonical `react-app/` (React + Vite + JavaScript/JSX + Tailwind CSS + React Router + Lucide React).
+- Built Landing Page (`/`), Auth UI (`/login`, `/register`, `/forgot-password`), and Citizen Dashboard Preview (`/dashboard/citizen`).
+- Restricted public registration UI to Citizen accounts by default and removed all TypeScript configuration.
+
+## Backend Architecture Migration – Stages 1 & 2 (Node.js + Express.js + PostgreSQL)
+- Removed all Supabase folders, placeholders, and references across the workspace.
+- Created standalone `backend/` folder prepared for both `react-app/` and future `next-app/`.
+- **Stage 1 Completed:** Express app/server setup, strict CORS allowlist, lazy `pg` Pool + parameterized `query()` + transactional `withTransaction()` helper, JWT + DB-authoritative RBAC middleware, login rate limiter, safe PG error handler, and one-time `bootstrapAdmin.js` provisioning script.
+- **Stage 2 Completed:** Standard PostgreSQL DDL (`backend/sql/001_schema.sql`) including `collection_records`, `recycling_batches`, `recycling_batch_items`, `epr_ledger` (with explicit `conversion_basis` and no hardcoded conversion rate), `role_audit_logs`, foreign keys, `CHECK` constraints, indexes, and non-sensitive seed data (`backend/sql/002_seed.sql`).
+## Stage 3: Authentication APIs & Global Light/Dark Mode
+- **Backend Stage 3 Completed:** Implemented `authRoutes.js`, `authController.js`, and `authService.js` mounted at `/api/v1/auth`:
+  - `POST /api/v1/auth/register` (server-side validation, email normalization, bcrypt hashing, Citizen-only role enforcement, safe duplicate email conflict handling).
+  - `POST /api/v1/auth/login` (rate-limited via `loginRateLimiter`, bcrypt verification with timing normalization for unknown emails, inactive-account rejection, signed JWT issuance).
+  - `GET /api/v1/auth/me` (protected via `authenticateToken`, queries PostgreSQL for authoritative role and `is_active` state).
+  - `POST /api/v1/auth/logout` (protected via `authenticateToken`, explicitly documents stateless JWT logout behavior without claiming server-side token revocation).
+- **Frontend Global Light/Dark Mode Completed:** Added centralized `ThemeContext` (`ecotrack-theme` in `localStorage`, defaulting to Light Mode), `useTheme` hook, pre-render FOUC-prevention script in `react-app/index.html`, Tailwind v4 `@custom-variant dark` and CSS variables in `react-app/src/index.css`, and accessible `ThemeToggle` across Public Navbar, Auth Layout, and Citizen Dashboard header & sidebar. Styled all pages, forms, cards, tables, modals/alerts, and footers cleanly in both themes.
+## Stage 4: Citizen Pickup Request Management APIs
+- **Backend Stage 4 Completed:** Implemented `pickupRoutes.js`, `pickupController.js`, `pickupService.js`, `pickupValidators.js`, and zero-dependency validation tests (`backend/tests/pickupValidation.test.js`) mounted at `/api/v1/pickups`:
+  - `POST /api/v1/pickups` (authenticated `CITIZEN` only; server-derived `citizen_id`, unique `request_code`, active category DB verification, positive weight & calendar date validation, initial `PENDING` status).
+  - `GET /api/v1/pickups/my` (paginated, newest-first list scoped strictly to `req.user.id`, with optional `status`, `categoryId`/`categoryCode`, and escaped `search` filters).
+  - `GET /api/v1/pickups/:id` (strict ownership check returning `404` when missing or owned by another user to prevent IDOR/existence disclosure).
+  - `PATCH /api/v1/pickups/:id` (transactional update restricted to `PENDING` requests with `FOR UPDATE` locking; blocks modification of owner, status, partner, verified weights, or EPR fields).
+  - `PATCH /api/v1/pickups/:id/cancel` (transactional soft-cancellation to `CANCELLED`; blocks cancellation for `COLLECTED`, `RECYCLED`, already `CANCELLED`, or any pickup with a `collection_records` entry).
+- **Schema Compatibility:** Reused existing `pickup_requests`, `ewaste_categories`, and `collection_records` tables in `backend/sql/001_schema.sql` with zero migrations needed.
+## Stage 5: Collection Partner APIs & Collection Record Management
+- **Non-Destructive Migration 003 (`backend/sql/003_partner_assignment_acceptance.sql`):** Identified that `001_schema.sql` lacked a partner acceptance timestamp on `pickup_requests`; added `partner_accepted_at TIMESTAMPTZ`, `chk_pickup_partner_acceptance`, and `idx_pickup_requests_partner_accepted` without altering existing `status` enums or breaking Stage 4.
+- **Backend Stage 5 Completed:** Implemented `partnerRoutes.js`, `partnerController.js`, `partnerService.js`, `partnerValidators.js`, and zero-dependency validation tests (`backend/tests/partnerValidation.test.js`) mounted at `/api/v1/partner`:
+  - `GET /api/v1/partner/pickups` & `GET /api/v1/partner/pickups/:id` (`COLLECTION_PARTNER`-only, strictly scoped by `assigned_partner_id`, returning `404` for unassigned/other-partner pickups).
+  - `PATCH /api/v1/partner/pickups/:id/accept` (locked transactional acceptance for `ASSIGNED` pickups; blocks repeated or conflicting acceptance with `409`).
+  - `POST /api/v1/partner/pickups/:id/collect` (locked transactional creation of one `PENDING` collection record using server `NOW()` timestamp and transitioning pickup `ASSIGNED -> COLLECTED`; prevents forged partner IDs, self-verification, duplicate collections, and unaccepted collection).
+  - `GET /api/v1/partner/collections` & `GET /api/v1/partner/collections/:id` (strictly scoped by `collection_partner_id`), plus explicit `403` immutability guard on `PATCH`/`PUT /api/v1/partner/collections/:id`.
+## Stage 6: Recycling Batch Management & EPR Ledger APIs
+- **Non-Destructive Migration 004 (`backend/sql/004_epr_ledger_integrity.sql`):** Added partial unique index `uq_epr_ledger_credit_issued_per_batch`, partial unique index `uq_epr_ledger_single_reversal_per_entry`, and database-level append-only immutability trigger `trg_epr_ledger_immutable` (`BEFORE UPDATE OR DELETE ON epr_ledger`).
+- **Recycling Batch APIs (`/api/v1/recycling/batches/*`):** Implemented `recyclingRoutes.js`, `recyclingController.js`, `recyclingService.js`, and `recyclingValidators.js` with `RECYCLER`-only creation/updates, `RECYCLER` (own) + `ADMIN` (all) read access, `FOR UPDATE` locking on `VERIFIED` collection records, duplicate-allocation prevention, processed-weight ceiling validation, and post-EPR edit locks.
+- **EPR Ledger APIs (`/api/v1/epr/ledger/*`):** Implemented `eprRoutes.js`, `eprController.js`, `eprService.js`, and `eprValidators.js` restricted strictly to `ADMIN` with explicit `creditAmount` and `conversionBasis` (zero hardcoded conversion rates), duplicate issuance prevention, append-only `ADJUSTMENT` and `REVERSAL` entries linked via `related_ledger_id`, and `403` immutability guards on `PATCH`/`PUT`/`DELETE`.
+- **Validation Unit Tests:** Added `backend/tests/recyclingEprValidation.test.js` covering Stage 6 business rules and security guards.
+## Stage 7: Admin Verification, Assignment, Role Management & Dashboard Statistics APIs
+- **Non-Destructive Migration 005 (`backend/sql/005_admin_management.sql`):** Added `pickup_assignment_logs` (partner assignment/reassignment history), nullable `verified_at` and `review_reason` on `collection_records`, nullable `review_reason` on `recycling_batches`, and `user_status_audit_logs` (account activation/deactivation audit trail).
+- **Admin APIs (`/api/v1/admin/*`, strict `ADMIN`-only RBAC):** Implemented `adminRoutes.js`, `adminController.js`, `adminServiceCore.js`, `adminService.js`, and `adminValidators.js`:
+  - `GET /api/v1/admin/pickups` & `PATCH /api/v1/admin/pickups/:id/assign` (locked transactional assignment/reassignment to active `COLLECTION_PARTNER`, resets `partner_accepted_at`, logs `pickup_assignment_logs`, blocks post-collection/terminal states).
+  - `GET /api/v1/admin/collections`, `GET /api/v1/admin/collections/:id`, & `PATCH /api/v1/admin/collections/:id/review` (locked review of `PENDING` records with self-approval and overwrite guards; reverts pickup `COLLECTED -> ASSIGNED` on `REJECTED`).
+  - `GET /api/v1/admin/recycling/batches`, `GET /api/v1/admin/recycling/batches/:id`, & `PATCH /api/v1/admin/recycling/batches/:id/review` (validates `COMPLETED` status, all linked collection records `VERIFIED`, positive recovered output, and mass balance; unlocks Stage 6 EPR credit issuance).
+  - `GET /api/v1/admin/users`, `PATCH /api/v1/admin/users/:id/role`, & `PATCH /api/v1/admin/users/:id/status` (audited role & status changes with self-change and last-active-admin lockout protections; never returns `password_hash`).
+  - `GET /api/v1/admin/dashboard/stats` (5 parallel PostgreSQL aggregate queries with `0` defaults for empty categories and non-double-counted EPR credit totals).
+- **Automated Tests:** Added `backend/tests/adminStage7.test.js` covering RBAC wiring, validation, transactional service workflows with rollback-capable mock DB, and dashboard aggregation.
+## Stage 8: React Frontend & Backend API Integration
+- **Minimal Backend Read-Only Support Endpoints (Non-Breaking):** Added `GET /api/v1/categories` (`backend/src/routes/categoryRoutes.js`) for live PostgreSQL e-waste categories and `GET /api/v1/recycling/eligible-collections` (`RECYCLER`/`ADMIN`) so recyclers can select unallocated `VERIFIED` collection records when creating a recycling batch.
+- **Centralized API Client & Auth Context:** Replaced `react-app/src/lib/apiClient.js` with a centralized same-origin `/api/v1` fetch client, Bearer JWT attachment, normalized error parsing, and automatic `401` session expiration handling. Added `AuthContext.jsx`, `useAuth.js`, `ProtectedRoute.jsx`, and `ErrorBoundary.jsx` — verifying authoritative user role exclusively via `GET /api/v1/auth/me` (never trusting stored roles).
+- **Modular Frontend API Services:** Created `authService.js`, `categoryService.js`, `pickupService.js`, `partnerService.js`, `recyclerService.js`, and `adminService.js` matching actual backend routes and response contracts.
+- **Role Dashboards & Auth Flows:** Connected `/login`, `/register` (Citizen-only), `/forgot-password` (honest unavailable-endpoint notice), `/dashboard/citizen` (Stage 4 pickups + live categories, zero sample data), `/dashboard/partner` (Stage 5 assigned pickups, accept, record collection, history), `/dashboard/recycler` (Stage 6 eligible collections + recycling batch lifecycle while respecting Admin-only EPR RBAC), and `/dashboard/admin` (all 12 Stage 7 Admin endpoints + Stage 6 Admin EPR ledger issuance and append-only adjustments/reversals). Preserved the existing blue-green UI and Global Light/Dark Mode across all workspaces via `WorkspaceShell.jsx` and `WorkspaceFeedback.jsx`.
+- **Pending:** Local live PostgreSQL + Express + React end-to-end runtime verification in VS Code before deployment.

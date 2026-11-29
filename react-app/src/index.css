@@ -1,0 +1,47 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --color-deep-teal: #123F46;
+    --color-primary-teal: #087F8C;
+    --color-mint: #35B6A4;
+    --color-bg-main: #F1F8F7;
+    --color-bg-secondary: #FFFFFF;
+    --color-bg-sidebar: #123F46;
+    --color-bg-card: #FFFFFF;
+    --color-text-main: #25343A;
+    --color-text-secondary: #53666D;
+    --color-border: #E2EAE9;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --color-deep-teal: #102F35;
+    --color-primary-teal: #19A7A0;
+    --color-mint: #54D6BE;
+    --color-bg-main: #101B20;
+    --color-bg-secondary: #16262C;
+    --color-bg-sidebar: #102F35;
+    --color-bg-card: #1B3037;
+    --color-text-main: #EAF3F3;
+    --color-text-secondary: #A9BEC0;
+    --color-border: #30464C;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--color-text-main);
+    background-color: var(--color-bg-main);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

@@ -1,0 +1,1368 @@
+import { query, withTransaction, ensureLogisticsDispatchSchema } from '../config/db.js';
+import {
+  PICKUP_STATUSES,
+  COLLECTION_VERIFICATION_STATUSES,
+  DELIVERY_STATUSES,
+  DISPATCH_ASSIGNMENT_SOURCES,
+  DISPATCH_OFFER_STATUSES,
+  LOGISTICS_EVENT_TYPES,
+  NOTIFICATION_TYPES,
+  ROLES,
+} from '../utils/constants.js';
+import { escapeLikePattern } from '../utils/validators.js';
+import { extractStoredDeviceItems } from '../utils/deviceItems.js';
+import {
+  ACTIVE_WORKLOAD_STATUSES,
+  assignDesignatedRecyclerInTransaction,
+  autoAssignPickupInTransaction,
+  processExpiredAssignments,
+  recordLogisticsEvent,
+} from './dispatchService.js';
+import { createNotification } from './notificationService.js';
+
+function createHttpError(statusCode, message, details = null) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (details) {
+    err.details = details;
+  }
+  return err;
+}
+
+/**
+ * Formats an assigned pickup row for Collection Partner consumption.
+ */
+export function formatPartnerPickup(row) {
+  return {
+    id: row.id,
+    requestCode: row.request_code,
+    status: row.status,
+    assignedPartnerId: row.assigned_partner_id,
+    partnerAcceptedAt: row.partner_accepted_at ?? null,
+    isAccepted: Boolean(row.partner_accepted_at),
+    pickupStartedAt: row.pickup_started_at ?? null,
+    deliveryStartedAt: row.delivery_started_at ?? null,
+    deliveredAt: row.delivered_at ?? null,
+    recyclerVerifiedAt: row.recycler_verified_at ?? null,
+    acceptanceExpiresAt: row.acceptance_expires_at ?? null,
+    assignmentDistanceKm:
+      row.assignment_distance_km !== null && row.assignment_distance_km !== undefined
+        ? Number(row.assignment_distance_km)
+        : null,
+    category: {
+      id: row.category_id,
+      code: row.category_code,
+      name: row.category_name,
+    },
+    citizen: {
+      id: row.citizen_id,
+      fullName: row.citizen_name,
+      phone: row.citizen_phone ?? null,
+    },
+    assignedRecycler: row.assigned_recycler_id
+      ? {
+          id: row.assigned_recycler_id,
+          fullName: row.assigned_recycler_name ?? null,
+          facilityName: row.assigned_recycler_facility_name || row.assigned_recycler_name || null,
+          facilityAddress: row.assigned_recycler_facility_address ?? null,
+          serviceArea: row.assigned_recycler_service_area ?? null,
+          latitude:
+            row.assigned_recycler_latitude !== null && row.assigned_recycler_latitude !== undefined
+              ? Number(row.assigned_recycler_latitude)
+              : null,
+          longitude:
+            row.assigned_recycler_longitude !== null &&
+            row.assigned_recycler_longitude !== undefined
+              ? Number(row.assigned_recycler_longitude)
+              : null,
+        }
+      : null,
+    itemsSummary: row.items_summary,
+    deviceItems: extractStoredDeviceItems(row.device_items),
+    estimatedWeightKg: Number(row.estimated_weight_kg),
+    pickupAddress: row.pickup_address,
+    pickupLatitude:
+      row.pickup_latitude !== null && row.pickup_latitude !== undefined
+        ? Number(row.pickup_latitude)
+        : null,
+    pickupLongitude:
+      row.pickup_longitude !== null && row.pickup_longitude !== undefined
+        ? Number(row.pickup_longitude)
+        : null,
+    serviceArea: row.service_area ?? null,
+    preferredPickupDate: row.preferred_pickup_date,
+    notes: row.notes ?? null,
+    collectionRecord: row.collection_record_id
+      ? {
+          id: row.collection_record_id,
+          actualWeightKg: Number(row.actual_weight_kg),
+          collectionDate: row.collection_date,
+          verificationStatus: row.collection_verification_status,
+          notes: row.collection_notes ?? null,
+          collectedDeviceItems: extractStoredDeviceItems(row.collected_device_items),
+          proofPhotoMeta: row.collection_proof_photo_meta ?? null,
+        }
+      : null,
+    deliveryRecord: row.delivery_record_id
+      ? {
+          id: row.delivery_record_id,
+          deliveryStatus: row.delivery_status,
+          deliveredWeightKg:
+            row.delivered_weight_kg !== null && row.delivered_weight_kg !== undefined
+              ? Number(row.delivered_weight_kg)
+              : null,
+          receivedWeightKg:
+            row.received_weight_kg !== null && row.received_weight_kg !== undefined
+              ? Number(row.received_weight_kg)
+              : null,
+          weightDiscrepancyKg:
+            row.weight_discrepancy_kg !== null && row.weight_discrepancy_kg !== undefined
+              ? Number(row.weight_discrepancy_kg)
+              : null,
+          acknowledgementRef: row.acknowledgement_ref ?? null,
+          deliveryNotes: row.delivery_notes ?? null,
+          receiptNotes: row.receipt_notes ?? null,
+          rejectionReason: row.delivery_rejection_reason ?? null,
+          proofPhotoMeta: row.delivery_proof_photo_meta ?? null,
+          startedAt: row.delivery_record_started_at ?? null,
+          deliveredAt: row.delivery_record_delivered_at ?? null,
+          verifiedAt: row.delivery_record_verified_at ?? null,
+        }
+      : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Formats a collection_records row with its linked pickup details.
+ */
+export function formatPartnerCollectionRecord(row) {
+  return {
+    id: row.id,
+    pickupRequestId: row.pickup_request_id,
+    pickupRequestCode: row.pickup_request_code,
+    collectionPartnerId: row.collection_partner_id,
+    actualWeightKg: Number(row.actual_weight_kg),
+    collectionDate: row.collection_date,
+    verificationStatus: row.verification_status,
+    notes: row.notes ?? null,
+    collectedDeviceItems: extractStoredDeviceItems(row.collected_device_items),
+    proofPhotoMeta: row.proof_photo_meta ?? null,
+    pickup: {
+      id: row.pickup_request_id,
+      requestCode: row.pickup_request_code,
+      status: row.pickup_status,
+      itemsSummary: row.items_summary,
+      deviceItems: extractStoredDeviceItems(row.device_items),
+      estimatedWeightKg: Number(row.estimated_weight_kg),
+      pickupAddress: row.pickup_address,
+      preferredPickupDate: row.preferred_pickup_date,
+      partnerAcceptedAt: row.partner_accepted_at ?? null,
+      category: {
+        id: row.category_id,
+        code: row.category_code,
+        name: row.category_name,
+      },
+      citizen: {
+        id: row.citizen_id,
+        fullName: row.citizen_name,
+        phone: row.citizen_phone ?? null,
+      },
+    },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const PARTNER_PICKUP_SELECT = `
+  SELECT
+    pr.id,
+    pr.request_code,
+    pr.citizen_id,
+    citizen.full_name AS citizen_name,
+    citizen.phone AS citizen_phone,
+    pr.category_id,
+    ec.code AS category_code,
+    ec.name AS category_name,
+    pr.assigned_partner_id,
+    pr.partner_accepted_at,
+    pr.pickup_started_at,
+    pr.delivery_started_at,
+    pr.delivered_at,
+    pr.recycler_verified_at,
+    pr.acceptance_expires_at,
+    pr.assignment_distance_km,
+    pr.assigned_recycler_id,
+    recycler.full_name AS assigned_recycler_name,
+    recycler.facility_name AS assigned_recycler_facility_name,
+    recycler.facility_address AS assigned_recycler_facility_address,
+    recycler.service_area AS assigned_recycler_service_area,
+    recycler.latitude AS assigned_recycler_latitude,
+    recycler.longitude AS assigned_recycler_longitude,
+    pr.items_summary,
+    pr.device_items,
+    pr.estimated_weight_kg,
+    pr.pickup_address,
+    pr.pickup_latitude,
+    pr.pickup_longitude,
+    pr.service_area,
+    TO_CHAR(pr.preferred_pickup_date, 'YYYY-MM-DD') AS preferred_pickup_date,
+    pr.status,
+    pr.notes,
+    pr.created_at,
+    pr.updated_at,
+    cr.id AS collection_record_id,
+    cr.actual_weight_kg,
+    cr.collection_date,
+    cr.verification_status AS collection_verification_status,
+    cr.notes AS collection_notes,
+    cr.collected_device_items,
+    cr.proof_photo_meta AS collection_proof_photo_meta,
+    dr.id AS delivery_record_id,
+    dr.delivery_status,
+    dr.delivered_weight_kg,
+    dr.received_weight_kg,
+    dr.weight_discrepancy_kg,
+    dr.acknowledgement_ref,
+    dr.delivery_notes,
+    dr.receipt_notes,
+    dr.rejection_reason AS delivery_rejection_reason,
+    dr.proof_photo_meta AS delivery_proof_photo_meta,
+    dr.started_at AS delivery_record_started_at,
+    dr.delivered_at AS delivery_record_delivered_at,
+    dr.verified_at AS delivery_record_verified_at
+  FROM pickup_requests pr
+  INNER JOIN ewaste_categories ec ON ec.id = pr.category_id
+  INNER JOIN users citizen ON citizen.id = pr.citizen_id
+  LEFT JOIN users recycler ON recycler.id = pr.assigned_recycler_id
+  LEFT JOIN collection_records cr ON cr.pickup_request_id = pr.id
+  LEFT JOIN delivery_records dr ON dr.pickup_request_id = pr.id
+`;
+
+const PARTNER_COLLECTION_SELECT = `
+  SELECT
+    cr.id,
+    cr.pickup_request_id,
+    cr.collection_partner_id,
+    cr.actual_weight_kg,
+    cr.collection_date,
+    cr.verification_status,
+    cr.notes,
+    cr.collected_device_items,
+    cr.proof_photo_meta,
+    cr.created_at,
+    cr.updated_at,
+    pr.request_code AS pickup_request_code,
+    pr.status AS pickup_status,
+    pr.items_summary,
+    pr.device_items,
+    pr.estimated_weight_kg,
+    pr.pickup_address,
+    TO_CHAR(pr.preferred_pickup_date, 'YYYY-MM-DD') AS preferred_pickup_date,
+    pr.partner_accepted_at,
+    pr.category_id,
+    ec.code AS category_code,
+    ec.name AS category_name,
+    pr.citizen_id,
+    citizen.full_name AS citizen_name,
+    citizen.phone AS citizen_phone
+  FROM collection_records cr
+  INNER JOIN pickup_requests pr ON pr.id = cr.pickup_request_id
+  INNER JOIN ewaste_categories ec ON ec.id = pr.category_id
+  INNER JOIN users citizen ON citizen.id = pr.citizen_id
+`;
+
+async function fetchAssignedPickupById(dbClient, pickupId, partnerId) {
+  const exec = dbClient ? dbClient.query.bind(dbClient) : query;
+  const result = await exec(
+    `${PARTNER_PICKUP_SELECT}
+     WHERE pr.id = $1 AND pr.assigned_partner_id = $2`,
+    [pickupId, partnerId]
+  );
+  return result.rows[0] || null;
+}
+
+async function fetchPartnerCollectionById(dbClient, collectionId, partnerId) {
+  const exec = dbClient ? dbClient.query.bind(dbClient) : query;
+  const result = await exec(
+    `${PARTNER_COLLECTION_SELECT}
+     WHERE cr.id = $1 AND cr.collection_partner_id = $2`,
+    [collectionId, partnerId]
+  );
+  return result.rows[0] || null;
+}
+
+function formatPartnerProfileRow(row) {
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    email: row.email,
+    phone: row.phone ?? null,
+    availabilityStatus: row.availability_status || 'UNAVAILABLE',
+    latitude: row.latitude !== null && row.latitude !== undefined ? Number(row.latitude) : null,
+    longitude: row.longitude !== null && row.longitude !== undefined ? Number(row.longitude) : null,
+    serviceArea: row.service_area ?? null,
+    serviceRadiusKm:
+      row.service_radius_km !== null && row.service_radius_km !== undefined
+        ? Number(row.service_radius_km)
+        : 25,
+    maxActiveJobs:
+      row.max_active_jobs !== null && row.max_active_jobs !== undefined
+        ? Number(row.max_active_jobs)
+        : 3,
+    activeJobsCount: Number(row.active_jobs_count || 0),
+    lastLocationUpdatedAt: row.last_location_updated_at ?? null,
+  };
+}
+
+/**
+ * Retrieves the authenticated partner's availability, location, service radius, and active workload.
+ */
+export async function getPartnerLogisticsProfile({ partnerId }) {
+  await ensureLogisticsDispatchSchema();
+  const result = await query(
+    `SELECT
+       u.id,
+       u.full_name,
+       u.email,
+       u.phone,
+       u.availability_status,
+       u.latitude,
+       u.longitude,
+       u.service_area,
+       u.service_radius_km,
+       u.max_active_jobs,
+       u.last_location_updated_at,
+       (
+         SELECT COUNT(*)::int
+         FROM pickup_requests pr
+         WHERE pr.assigned_partner_id = u.id
+           AND pr.status = ANY($2::text[])
+       ) AS active_jobs_count
+     FROM users u
+     WHERE u.id = $1`,
+    [partnerId, ACTIVE_WORKLOAD_STATUSES]
+  );
+
+  if (result.rows.length === 0) {
+    throw createHttpError(404, 'Partner profile not found.');
+  }
+
+  return formatPartnerProfileRow(result.rows[0]);
+}
+
+/**
+ * Updates the authenticated collection partner's availability (AVAILABLE / UNAVAILABLE).
+ */
+export async function updatePartnerAvailability({ partnerId, availabilityStatus }) {
+  await ensureLogisticsDispatchSchema();
+  await query(
+    `UPDATE users
+     SET availability_status = $1
+     WHERE id = $2 AND role = $3`,
+    [availabilityStatus, partnerId, ROLES.COLLECTION_PARTNER]
+  );
+
+  return getPartnerLogisticsProfile({ partnerId });
+}
+
+/**
+ * Updates the authenticated collection partner's location coordinates, service area,
+ * service radius, and optional workload cap.
+ */
+export async function updatePartnerLocation({
+  partnerId,
+  latitude,
+  longitude,
+  serviceArea,
+  serviceRadiusKm,
+  maxActiveJobs,
+}) {
+  await ensureLogisticsDispatchSchema();
+
+  const setClauses = [];
+  const params = [];
+
+  if (latitude !== undefined && longitude !== undefined) {
+    params.push(latitude);
+    setClauses.push(`latitude = $${params.length}`);
+    params.push(longitude);
+    setClauses.push(`longitude = $${params.length}`);
+    setClauses.push('last_location_updated_at = NOW()');
+  }
+
+  if (serviceArea !== undefined) {
+    params.push(serviceArea);
+    setClauses.push(`service_area = $${params.length}`);
+  }
+
+  if (serviceRadiusKm !== undefined) {
+    params.push(serviceRadiusKm);
+    setClauses.push(`service_radius_km = $${params.length}`);
+  }
+
+  if (maxActiveJobs !== undefined) {
+    params.push(maxActiveJobs);
+    setClauses.push(`max_active_jobs = $${params.length}`);
+  }
+
+  if (setClauses.length === 0) {
+    throw createHttpError(400, 'Provide at least one location or service area field to update.');
+  }
+
+  params.push(partnerId);
+  const idIdx = params.length;
+  params.push(ROLES.COLLECTION_PARTNER);
+  const roleIdx = params.length;
+
+  await query(
+    `UPDATE users
+     SET ${setClauses.join(', ')}
+     WHERE id = $${idIdx} AND role = $${roleIdx}`,
+    params
+  );
+
+  return getPartnerLogisticsProfile({ partnerId });
+}
+
+/**
+ * Lists paginated pickup requests assigned strictly to the authenticated partner.
+ */
+export async function getAssignedPartnerPickups({
+  partnerId,
+  page = 1,
+  limit = 10,
+  status = null,
+  preferredPickupDate = null,
+  search = null,
+}) {
+  await processExpiredAssignments().catch(() => {});
+
+  const conditions = ['pr.assigned_partner_id = $1'];
+  const params = [partnerId];
+
+  if (status) {
+    params.push(status);
+    conditions.push(`pr.status = $${params.length}`);
+  }
+
+  if (preferredPickupDate) {
+    params.push(preferredPickupDate);
+    conditions.push(`pr.preferred_pickup_date = $${params.length}::date`);
+  }
+
+  if (search) {
+    const escapedSearch = `%${escapeLikePattern(search.trim())}%`;
+    params.push(escapedSearch);
+    const paramIndex = params.length;
+    conditions.push(
+      `(pr.request_code ILIKE $${paramIndex} ESCAPE '\\' OR ec.code ILIKE $${paramIndex} ESCAPE '\\' OR ec.name ILIKE $${paramIndex} ESCAPE '\\' OR pr.items_summary ILIKE $${paramIndex} ESCAPE '\\')`
+    );
+  }
+
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+  const countResult = await query(
+    `SELECT COUNT(*)::int AS total_items
+     FROM pickup_requests pr
+     INNER JOIN ewaste_categories ec ON ec.id = pr.category_id
+     ${whereClause}`,
+    params
+  );
+
+  const totalItems = countResult.rows[0]?.total_items ?? 0;
+  const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / limit);
+  const offset = (page - 1) * limit;
+
+  const listParams = [...params, limit, offset];
+  const limitParamIdx = params.length + 1;
+  const offsetParamIdx = params.length + 2;
+
+  const listResult = await query(
+    `${PARTNER_PICKUP_SELECT}
+     ${whereClause}
+     ORDER BY pr.updated_at DESC, pr.preferred_pickup_date ASC, pr.id DESC
+     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+    listParams
+  );
+
+  return {
+    items: listResult.rows.map(formatPartnerPickup),
+    pagination: {
+      page,
+      limit,
+      totalItems,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
+}
+
+/**
+ * Retrieves an individual pickup assigned to the authenticated partner.
+ */
+export async function getAssignedPartnerPickupById({ partnerId, pickupId }) {
+  const row = await fetchAssignedPickupById(null, pickupId, partnerId);
+  if (!row) {
+    throw createHttpError(404, 'Assigned pickup request not found.');
+  }
+  return formatPartnerPickup(row);
+}
+
+/**
+ * Records collection partner acceptance of an ASSIGNED pickup inside a transaction.
+ * Transitions status ASSIGNED -> ACCEPTED, updates dispatch_assignments, logs event,
+ * and notifies citizen.
+ */
+export async function acceptPartnerAssignment({ partnerId, pickupId }) {
+  return withTransaction(async (client) => {
+    const existingResult = await client.query(
+      `SELECT id, request_code, citizen_id, status, assigned_partner_id, partner_accepted_at, acceptance_expires_at
+       FROM pickup_requests
+       WHERE id = $1 AND assigned_partner_id = $2
+       FOR UPDATE`,
+      [pickupId, partnerId]
+    );
+
+    if (existingResult.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = existingResult.rows[0];
+
+    if (pickup.status !== PICKUP_STATUSES.ASSIGNED) {
+      throw createHttpError(
+        409,
+        `Only pickup requests in ASSIGNED status can be accepted. Current status: ${pickup.status}.`
+      );
+    }
+
+    if (pickup.partner_accepted_at !== null) {
+      throw createHttpError(409, 'This pickup assignment has already been accepted.');
+    }
+
+    if (
+      pickup.acceptance_expires_at &&
+      new Date(pickup.acceptance_expires_at).getTime() <= Date.now()
+    ) {
+      throw createHttpError(
+        409,
+        'The acceptance window for this pickup assignment has already expired.'
+      );
+    }
+
+    const existingCollectionResult = await client.query(
+      `SELECT id FROM collection_records WHERE pickup_request_id = $1 FOR UPDATE`,
+      [pickupId]
+    );
+    if (existingCollectionResult.rows.length > 0) {
+      throw createHttpError(
+        409,
+        'Cannot accept assignment because a collection record already exists for this pickup.'
+      );
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           partner_accepted_at = NOW(),
+           acceptance_expires_at = NULL
+       WHERE id = $2
+         AND assigned_partner_id = $3
+         AND status = $4
+         AND partner_accepted_at IS NULL`,
+      [PICKUP_STATUSES.ACCEPTED, pickupId, partnerId, PICKUP_STATUSES.ASSIGNED]
+    );
+
+    await client.query(
+      `UPDATE dispatch_assignments
+       SET offer_status = $1,
+           responded_at = NOW()
+       WHERE pickup_request_id = $2
+         AND partner_id = $3
+         AND offer_status = $4`,
+      [DISPATCH_OFFER_STATUSES.ACCEPTED, pickupId, partnerId, DISPATCH_OFFER_STATUSES.PENDING]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.PARTNER_ACCEPTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: PICKUP_STATUSES.ASSIGNED,
+      toStatus: PICKUP_STATUSES.ACCEPTED,
+      summary: `${partnerName} accepted the pickup assignment.`,
+      metadata: { partnerId, partnerName },
+    });
+
+    await createNotification(client, {
+      userId: pickup.citizen_id,
+      type: NOTIFICATION_TYPES.PARTNER_ACCEPTED,
+      title: `Pickup Accepted: ${pickup.request_code}`,
+      message: `${partnerName} accepted your pickup request ${pickup.request_code} and is preparing for collection.`,
+      relatedPickupId: pickupId,
+    });
+
+    const hydratedRow = await fetchAssignedPickupById(client, pickupId, partnerId);
+    return formatPartnerPickup(hydratedRow);
+  });
+}
+
+/**
+ * Rejects an ASSIGNED pickup with a mandatory reason, records the rejection so this
+ * partner is never re-assigned to the same pickup, and immediately triggers automatic
+ * dispatch to the next eligible partner (or marks REASSIGNMENT_REQUIRED for Admin).
+ */
+export async function rejectPartnerAssignment({ partnerId, pickupId, reason }) {
+  return withTransaction(async (client) => {
+    const existingResult = await client.query(
+      `SELECT id, request_code, citizen_id, status, assigned_partner_id, partner_accepted_at
+       FROM pickup_requests
+       WHERE id = $1 AND assigned_partner_id = $2
+       FOR UPDATE`,
+      [pickupId, partnerId]
+    );
+
+    if (existingResult.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = existingResult.rows[0];
+    if (pickup.status !== PICKUP_STATUSES.ASSIGNED || pickup.partner_accepted_at !== null) {
+      throw createHttpError(
+        409,
+        `Only unaccepted ASSIGNED pickups can be rejected. Current status: ${pickup.status}.`
+      );
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    // Update pending offer (or insert a REJECTED offer if assignment predated dispatch_assignments)
+    const offerUpdate = await client.query(
+      `UPDATE dispatch_assignments
+       SET offer_status = $1,
+           responded_at = NOW(),
+           rejection_reason = $2
+       WHERE pickup_request_id = $3
+         AND partner_id = $4
+         AND offer_status = $5
+       RETURNING id`,
+      [
+        DISPATCH_OFFER_STATUSES.REJECTED,
+        reason,
+        pickupId,
+        partnerId,
+        DISPATCH_OFFER_STATUSES.PENDING,
+      ]
+    );
+
+    if (offerUpdate.rows.length === 0) {
+      await client.query(
+        `INSERT INTO dispatch_assignments (
+           pickup_request_id,
+           partner_id,
+           assignment_source,
+           offer_status,
+           responded_at,
+           rejection_reason
+         )
+         VALUES ($1, $2, $3, $4, NOW(), $5)`,
+        [
+          pickupId,
+          partnerId,
+          DISPATCH_ASSIGNMENT_SOURCES.ADMIN_MANUAL,
+          DISPATCH_OFFER_STATUSES.REJECTED,
+          reason,
+        ]
+      );
+    }
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           assigned_partner_id = NULL,
+           partner_accepted_at = NULL,
+           assignment_distance_km = NULL,
+           acceptance_expires_at = NULL
+       WHERE id = $2`,
+      [PICKUP_STATUSES.REASSIGNMENT_REQUIRED, pickupId]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.PARTNER_REJECTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: PICKUP_STATUSES.ASSIGNED,
+      toStatus: PICKUP_STATUSES.REASSIGNMENT_REQUIRED,
+      summary: `${partnerName} declined the assignment (${reason}). Searching for the next eligible partner.`,
+      metadata: {
+        partnerId,
+        partnerName,
+        rejectionReason: reason,
+      },
+    });
+
+    await createNotification(client, {
+      userId: pickup.citizen_id,
+      type: NOTIFICATION_TYPES.PARTNER_REJECTED,
+      title: `Reassigning Pickup: ${pickup.request_code}`,
+      message: `Your pickup request ${pickup.request_code} is being reassigned to another available collection partner.`,
+      relatedPickupId: pickupId,
+    });
+
+    const redispatch = await autoAssignPickupInTransaction(client, {
+      pickupId,
+      source: DISPATCH_ASSIGNMENT_SOURCES.AUTO_RETRY,
+      extraExcludedPartnerIds: [partnerId],
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fallbackStatus: PICKUP_STATUSES.REASSIGNMENT_REQUIRED,
+    });
+
+    return {
+      pickupId,
+      requestCode: pickup.request_code,
+      rejectedByPartnerId: partnerId,
+      reassigned: redispatch.assigned,
+      nextStatus: redispatch.status,
+      nextPartner: redispatch.partner || null,
+    };
+  });
+}
+
+/**
+ * Transitions an ACCEPTED pickup to PICKUP_IN_PROGRESS when partner starts travel to citizen.
+ */
+export async function startPartnerPickup({ partnerId, pickupId }) {
+  return withTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT id, request_code, citizen_id, status, assigned_partner_id, partner_accepted_at
+       FROM pickup_requests
+       WHERE id = $1 AND assigned_partner_id = $2
+       FOR UPDATE`,
+      [pickupId, partnerId]
+    );
+
+    if (res.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = res.rows[0];
+    const isEligible =
+      pickup.status === PICKUP_STATUSES.ACCEPTED ||
+      (pickup.status === PICKUP_STATUSES.ASSIGNED && pickup.partner_accepted_at !== null);
+
+    if (!isEligible) {
+      throw createHttpError(
+        409,
+        `Pickup must be in ACCEPTED status before starting collection travel. Current status: ${pickup.status}.`
+      );
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           pickup_started_at = NOW()
+       WHERE id = $2 AND assigned_partner_id = $3`,
+      [PICKUP_STATUSES.PICKUP_IN_PROGRESS, pickupId, partnerId]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.PICKUP_STARTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: pickup.status,
+      toStatus: PICKUP_STATUSES.PICKUP_IN_PROGRESS,
+      summary: `${partnerName} is on the way to collect your e-waste.`,
+      metadata: { partnerId, partnerName },
+    });
+
+    await createNotification(client, {
+      userId: pickup.citizen_id,
+      type: NOTIFICATION_TYPES.PICKUP_STARTED,
+      title: `Partner On The Way: ${pickup.request_code}`,
+      message: `${partnerName} has started heading to your address for pickup ${pickup.request_code}.`,
+      relatedPickupId: pickupId,
+    });
+
+    const hydratedRow = await fetchAssignedPickupById(client, pickupId, partnerId);
+    return formatPartnerPickup(hydratedRow);
+  });
+}
+
+/**
+ * Records actual e-waste collection details, sets status -> COLLECTED, automatically
+ * assigns the designated RECYCLER for transport, and notifies citizen & recycler.
+ * Never self-verifies collection or creates EPR credits.
+ */
+export async function recordPartnerCollection({
+  partnerId,
+  pickupId,
+  actualWeightKg,
+  notes = null,
+  collectedDeviceItems = null,
+  proofPhotoMeta = null,
+  proofPhotoData = null,
+}) {
+  return withTransaction(async (client) => {
+    const pickupResult = await client.query(
+      `SELECT id, request_code, citizen_id, status, assigned_partner_id, partner_accepted_at
+       FROM pickup_requests
+       WHERE id = $1 AND assigned_partner_id = $2
+       FOR UPDATE`,
+      [pickupId, partnerId]
+    );
+
+    if (pickupResult.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = pickupResult.rows[0];
+
+    const existingCollectionResult = await client.query(
+      `SELECT id, verification_status
+       FROM collection_records
+       WHERE pickup_request_id = $1
+       FOR UPDATE`,
+      [pickupId]
+    );
+
+    if (existingCollectionResult.rows.length > 0) {
+      const existingRecord = existingCollectionResult.rows[0];
+      throw createHttpError(
+        409,
+        `A collection record already exists for this pickup request (verification status: ${existingRecord.verification_status}). Duplicate or post-submission edits are not allowed.`
+      );
+    }
+
+    const canCollect =
+      pickup.status === PICKUP_STATUSES.PICKUP_IN_PROGRESS ||
+      pickup.status === PICKUP_STATUSES.ACCEPTED ||
+      (pickup.status === PICKUP_STATUSES.ASSIGNED && pickup.partner_accepted_at !== null);
+
+    if (!canCollect) {
+      throw createHttpError(
+        409,
+        `Cannot record collection for a pickup in ${pickup.status} status. Accept the assignment (or start pickup) first.`
+      );
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    const insertResult = await client.query(
+      `INSERT INTO collection_records (
+         pickup_request_id,
+         collection_partner_id,
+         actual_weight_kg,
+         collection_date,
+         verification_status,
+         verified_by,
+         notes,
+         collected_device_items,
+         proof_photo_meta,
+         proof_photo_data
+       )
+       VALUES ($1, $2, $3, NOW(), $4, NULL, $5, $6::jsonb, $7::jsonb, $8)
+       RETURNING id`,
+      [
+        pickupId,
+        partnerId,
+        actualWeightKg,
+        COLLECTION_VERIFICATION_STATUSES.PENDING,
+        notes,
+        collectedDeviceItems ? JSON.stringify(collectedDeviceItems) : null,
+        proofPhotoMeta ? JSON.stringify(proofPhotoMeta) : null,
+        proofPhotoData,
+      ]
+    );
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           pickup_started_at = COALESCE(pickup_started_at, NOW())
+       WHERE id = $2
+         AND assigned_partner_id = $3`,
+      [PICKUP_STATUSES.COLLECTED, pickupId, partnerId]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.EWASTE_COLLECTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: pickup.status,
+      toStatus: PICKUP_STATUSES.COLLECTED,
+      summary: `${partnerName} collected the e-waste (actual weight: ${actualWeightKg} kg).`,
+      metadata: {
+        partnerId,
+        partnerName,
+        actualWeightKg,
+        hasProofPhoto: Boolean(proofPhotoMeta),
+      },
+    });
+
+    // Automatically assign the designated recycling centre so the same partner can transport it
+    const assignedRecycler = await assignDesignatedRecyclerInTransaction(client, {
+      pickupId,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+    });
+
+    await createNotification(client, {
+      userId: pickup.citizen_id,
+      type: NOTIFICATION_TYPES.EWASTE_COLLECTED,
+      title: `E-Waste Collected: ${pickup.request_code}`,
+      message: `${partnerName} collected your e-waste (${actualWeightKg} kg).${assignedRecycler ? ` Destination recycler: ${assignedRecycler.facilityName}.` : ''}`,
+      relatedPickupId: pickupId,
+    });
+
+    if (assignedRecycler?.id) {
+      await createNotification(client, {
+        userId: assignedRecycler.id,
+        type: NOTIFICATION_TYPES.EWASTE_COLLECTED,
+        title: `Incoming Collection Assigned: ${pickup.request_code}`,
+        message: `${partnerName} collected ${actualWeightKg} kg for ${pickup.request_code} and will transport it to your facility.`,
+        relatedPickupId: pickupId,
+      });
+    }
+
+    const collectionId = insertResult.rows[0].id;
+    const collectionRow = await fetchPartnerCollectionById(client, collectionId, partnerId);
+    const updatedPickupRow = await fetchAssignedPickupById(client, pickupId, partnerId);
+
+    return {
+      collectionRecord: formatPartnerCollectionRecord(collectionRow),
+      pickup: formatPartnerPickup(updatedPickupRow),
+    };
+  });
+}
+
+/**
+ * Transitions a COLLECTED pickup to DELIVERY_IN_PROGRESS when the SAME collection partner
+ * starts transporting the collected e-waste to the designated recycling centre.
+ */
+export async function startPartnerDelivery({ partnerId, pickupId }) {
+  return withTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT
+         pr.id,
+         pr.request_code,
+         pr.citizen_id,
+         pr.status,
+         pr.assigned_partner_id,
+         pr.assigned_recycler_id,
+         cr.id AS collection_record_id,
+         cr.actual_weight_kg
+       FROM pickup_requests pr
+       LEFT JOIN collection_records cr ON cr.pickup_request_id = pr.id
+       WHERE pr.id = $1 AND pr.assigned_partner_id = $2
+       FOR UPDATE OF pr`,
+      [pickupId, partnerId]
+    );
+
+    if (res.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = res.rows[0];
+    if (!pickup.collection_record_id) {
+      throw createHttpError(
+        409,
+        'Cannot start delivery before e-waste collection has been recorded.'
+      );
+    }
+
+    if (pickup.status !== PICKUP_STATUSES.COLLECTED) {
+      throw createHttpError(
+        409,
+        `Delivery can only be started from COLLECTED status. Current status: ${pickup.status}.`
+      );
+    }
+
+    let recyclerId = pickup.assigned_recycler_id;
+    let recyclerName = 'designated recycling centre';
+    if (!recyclerId) {
+      const assigned = await assignDesignatedRecyclerInTransaction(client, {
+        pickupId,
+        actorId: partnerId,
+        actorRole: ROLES.COLLECTION_PARTNER,
+      });
+      if (!assigned) {
+        throw createHttpError(
+          409,
+          'No active recycling centre is currently configured to receive this delivery. Contact an administrator.'
+        );
+      }
+      recyclerId = assigned.id;
+      recyclerName = assigned.facilityName;
+    } else {
+      const recRes = await client.query(
+        `SELECT COALESCE(facility_name, full_name) AS name FROM users WHERE id = $1`,
+        [recyclerId]
+      );
+      if (recRes.rows[0]?.name) {
+        recyclerName = recRes.rows[0].name;
+      }
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    await client.query(
+      `INSERT INTO delivery_records (
+         pickup_request_id,
+         collection_record_id,
+         collection_partner_id,
+         recycler_id,
+         delivery_status,
+         started_at
+       )
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (pickup_request_id)
+       DO UPDATE SET
+         recycler_id = EXCLUDED.recycler_id,
+         delivery_status = $5,
+         started_at = COALESCE(delivery_records.started_at, NOW()),
+         rejection_reason = NULL,
+         verified_by = NULL,
+         verified_at = NULL`,
+      [
+        pickupId,
+        pickup.collection_record_id,
+        partnerId,
+        recyclerId,
+        DELIVERY_STATUSES.IN_TRANSIT,
+      ]
+    );
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           delivery_started_at = COALESCE(delivery_started_at, NOW())
+       WHERE id = $2 AND assigned_partner_id = $3`,
+      [PICKUP_STATUSES.DELIVERY_IN_PROGRESS, pickupId, partnerId]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.DELIVERY_STARTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: PICKUP_STATUSES.COLLECTED,
+      toStatus: PICKUP_STATUSES.DELIVERY_IN_PROGRESS,
+      summary: `${partnerName} is transporting the collected e-waste to ${recyclerName}.`,
+      metadata: {
+        partnerId,
+        partnerName,
+        recyclerId,
+        facilityName: recyclerName,
+      },
+    });
+
+    await Promise.all([
+      createNotification(client, {
+        userId: pickup.citizen_id,
+        type: NOTIFICATION_TYPES.DELIVERY_STARTED,
+        title: `In Transit to Recycler: ${pickup.request_code}`,
+        message: `${partnerName} is delivering your collected e-waste to ${recyclerName}.`,
+        relatedPickupId: pickupId,
+      }),
+      createNotification(client, {
+        userId: recyclerId,
+        type: NOTIFICATION_TYPES.DELIVERY_STARTED,
+        title: `Delivery En Route: ${pickup.request_code}`,
+        message: `${partnerName} has departed with ${Number(pickup.actual_weight_kg)} kg for ${pickup.request_code}.`,
+        relatedPickupId: pickupId,
+      }),
+    ]);
+
+    const hydratedRow = await fetchAssignedPickupById(client, pickupId, partnerId);
+    return formatPartnerPickup(hydratedRow);
+  });
+}
+
+/**
+ * Confirms delivery of collected e-waste to the designated recycling centre with delivered
+ * weight, handover acknowledgement reference, notes, and optional proof image.
+ * Transitions pickup to AWAITING_RECYCLER_VERIFICATION and delivery_record to AWAITING_VERIFICATION.
+ * Blocks delivery before collection and blocks duplicate delivery once awaiting/verified.
+ */
+export async function submitPartnerDelivery({
+  partnerId,
+  pickupId,
+  deliveredWeightKg,
+  acknowledgementRef,
+  deliveryNotes = null,
+  proofPhotoMeta = null,
+  proofPhotoData = null,
+}) {
+  return withTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT
+         pr.id,
+         pr.request_code,
+         pr.citizen_id,
+         pr.status,
+         pr.assigned_partner_id,
+         pr.assigned_recycler_id,
+         cr.id AS collection_record_id,
+         cr.actual_weight_kg
+       FROM pickup_requests pr
+       LEFT JOIN collection_records cr ON cr.pickup_request_id = pr.id
+       WHERE pr.id = $1 AND pr.assigned_partner_id = $2
+       FOR UPDATE OF pr`,
+      [pickupId, partnerId]
+    );
+
+    if (res.rows.length === 0) {
+      throw createHttpError(404, 'Assigned pickup request not found.');
+    }
+
+    const pickup = res.rows[0];
+    if (!pickup.collection_record_id) {
+      throw createHttpError(
+        409,
+        'Cannot submit delivery before e-waste collection has been recorded.'
+      );
+    }
+
+    const allowedForDelivery = new Set([
+      PICKUP_STATUSES.COLLECTED,
+      PICKUP_STATUSES.DELIVERY_IN_PROGRESS,
+    ]);
+
+    if (!allowedForDelivery.has(pickup.status)) {
+      throw createHttpError(
+        409,
+        `Cannot confirm delivery for a pickup in ${pickup.status} status. Delivery requires COLLECTED or DELIVERY_IN_PROGRESS status.`
+      );
+    }
+
+    const existingDeliveryRes = await client.query(
+      `SELECT id, delivery_status
+       FROM delivery_records
+       WHERE pickup_request_id = $1
+       FOR UPDATE`,
+      [pickupId]
+    );
+
+    if (existingDeliveryRes.rows.length > 0) {
+      const existingStatus = existingDeliveryRes.rows[0].delivery_status;
+      if (
+        existingStatus === DELIVERY_STATUSES.AWAITING_VERIFICATION ||
+        existingStatus === DELIVERY_STATUSES.VERIFIED
+      ) {
+        throw createHttpError(
+          409,
+          `Delivery has already been submitted (${existingStatus}) and cannot be duplicated.`
+        );
+      }
+    }
+
+    let recyclerId = pickup.assigned_recycler_id;
+    let recyclerName = 'designated recycling centre';
+    if (!recyclerId) {
+      const assigned = await assignDesignatedRecyclerInTransaction(client, {
+        pickupId,
+        actorId: partnerId,
+        actorRole: ROLES.COLLECTION_PARTNER,
+      });
+      if (!assigned) {
+        throw createHttpError(
+          409,
+          'No active recycling centre is configured to receive this delivery. Contact an administrator.'
+        );
+      }
+      recyclerId = assigned.id;
+      recyclerName = assigned.facilityName;
+    } else {
+      const recRes = await client.query(
+        `SELECT COALESCE(facility_name, full_name) AS name FROM users WHERE id = $1`,
+        [recyclerId]
+      );
+      if (recRes.rows[0]?.name) {
+        recyclerName = recRes.rows[0].name;
+      }
+    }
+
+    const partnerRes = await client.query(`SELECT full_name FROM users WHERE id = $1`, [partnerId]);
+    const partnerName = partnerRes.rows[0]?.full_name || 'Collection partner';
+
+    const deliveryUpsert = await client.query(
+      `INSERT INTO delivery_records (
+         pickup_request_id,
+         collection_record_id,
+         collection_partner_id,
+         recycler_id,
+         delivered_weight_kg,
+         delivery_status,
+         acknowledgement_ref,
+         delivery_notes,
+         proof_photo_meta,
+         proof_photo_data,
+         started_at,
+         delivered_at,
+         verified_by,
+         verified_at,
+         rejection_reason
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, NOW(), NOW(), NULL, NULL, NULL)
+       ON CONFLICT (pickup_request_id)
+       DO UPDATE SET
+         recycler_id = EXCLUDED.recycler_id,
+         delivered_weight_kg = EXCLUDED.delivered_weight_kg,
+         delivery_status = EXCLUDED.delivery_status,
+         acknowledgement_ref = EXCLUDED.acknowledgement_ref,
+         delivery_notes = EXCLUDED.delivery_notes,
+         proof_photo_meta = COALESCE(EXCLUDED.proof_photo_meta, delivery_records.proof_photo_meta),
+         proof_photo_data = COALESCE(EXCLUDED.proof_photo_data, delivery_records.proof_photo_data),
+         delivered_at = NOW(),
+         verified_by = NULL,
+         verified_at = NULL,
+         rejection_reason = NULL
+       RETURNING id`,
+      [
+        pickupId,
+        pickup.collection_record_id,
+        partnerId,
+        recyclerId,
+        deliveredWeightKg,
+        DELIVERY_STATUSES.AWAITING_VERIFICATION,
+        acknowledgementRef,
+        deliveryNotes,
+        proofPhotoMeta ? JSON.stringify(proofPhotoMeta) : null,
+        proofPhotoData,
+      ]
+    );
+
+    const deliveryId = deliveryUpsert.rows[0].id;
+
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           delivery_started_at = COALESCE(delivery_started_at, NOW()),
+           delivered_at = NOW()
+       WHERE id = $2 AND assigned_partner_id = $3`,
+      [PICKUP_STATUSES.AWAITING_RECYCLER_VERIFICATION, pickupId, partnerId]
+    );
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.DELIVERY_SUBMITTED,
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+      fromStatus: pickup.status,
+      toStatus: PICKUP_STATUSES.AWAITING_RECYCLER_VERIFICATION,
+      summary: `${partnerName} delivered ${deliveredWeightKg} kg to ${recyclerName} (Ref: ${acknowledgementRef}). Awaiting recycler verification.`,
+      metadata: {
+        partnerId,
+        partnerName,
+        recyclerId,
+        facilityName: recyclerName,
+        deliveredWeightKg,
+        acknowledgementRef,
+        hasProofPhoto: Boolean(proofPhotoMeta),
+      },
+    });
+
+    await Promise.all([
+      createNotification(client, {
+        userId: pickup.citizen_id,
+        type: NOTIFICATION_TYPES.DELIVERY_SUBMITTED,
+        title: `Delivered to Recycler: ${pickup.request_code}`,
+        message: `Your e-waste (${deliveredWeightKg} kg) reached ${recyclerName} and is awaiting recycler verification.`,
+        relatedPickupId: pickupId,
+        relatedDeliveryId: deliveryId,
+      }),
+      createNotification(client, {
+        userId: recyclerId,
+        type: NOTIFICATION_TYPES.DELIVERY_SUBMITTED,
+        title: `Delivery Awaiting Verification: ${pickup.request_code}`,
+        message: `${partnerName} delivered ${deliveredWeightKg} kg (Ref: ${acknowledgementRef}). Verify received weight in your Delivery Queue.`,
+        relatedPickupId: pickupId,
+        relatedDeliveryId: deliveryId,
+      }),
+    ]);
+
+    const hydratedRow = await fetchAssignedPickupById(client, pickupId, partnerId);
+    return formatPartnerPickup(hydratedRow);
+  });
+}
+
+/**
+ * Lists paginated collection records created strictly by the authenticated partner.
+ */
+export async function getPartnerCollectionRecords({
+  partnerId,
+  page = 1,
+  limit = 10,
+  verificationStatus = null,
+}) {
+  const conditions = ['cr.collection_partner_id = $1'];
+  const params = [partnerId];
+
+  if (verificationStatus) {
+    params.push(verificationStatus);
+    conditions.push(`cr.verification_status = $${params.length}`);
+  }
+
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+  const countResult = await query(
+    `SELECT COUNT(*)::int AS total_items
+     FROM collection_records cr
+     ${whereClause}`,
+    params
+  );
+
+  const totalItems = countResult.rows[0]?.total_items ?? 0;
+  const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / limit);
+  const offset = (page - 1) * limit;
+
+  const listParams = [...params, limit, offset];
+  const limitParamIdx = params.length + 1;
+  const offsetParamIdx = params.length + 2;
+
+  const listResult = await query(
+    `${PARTNER_COLLECTION_SELECT}
+     ${whereClause}
+     ORDER BY cr.collection_date DESC, cr.created_at DESC, cr.id DESC
+     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+    listParams
+  );
+
+  return {
+    items: listResult.rows.map(formatPartnerCollectionRecord),
+    pagination: {
+      page,
+      limit,
+      totalItems,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
+}
+
+/**
+ * Retrieves an individual collection record owned by the authenticated partner.
+ */
+export async function getPartnerCollectionRecordById({ partnerId, collectionId }) {
+  const row = await fetchPartnerCollectionById(null, collectionId, partnerId);
+  if (!row) {
+    throw createHttpError(404, 'Collection record not found.');
+  }
+  return formatPartnerCollectionRecord(row);
+}

@@ -1,0 +1,6 @@
+{
+  "name": "EcoTrack – E-Waste & EPR Platform",
+  "description": "Give Your E-Waste a Second Life. Connects citizens, authorized collection partners, recyclers, and administrators to manage electronic waste collection, recycling, and EPR records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
