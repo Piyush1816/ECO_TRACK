@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getPartnerProfile,
+  patchPartnerProfile,
   patchPartnerAvailability,
   patchPartnerLocation,
   patchPartnerLocationSharing,
@@ -34,6 +35,7 @@ const requireCollectionPartner = [
 
 // Partner availability, location & service preferences
 router.get('/profile', ...requireCollectionPartner, getPartnerProfile);
+router.patch('/profile', ...requireCollectionPartner, patchPartnerProfile);
 router.patch('/availability', ...requireCollectionPartner, patchPartnerAvailability);
 router.patch('/location', ...requireCollectionPartner, patchPartnerLocation);
 router.patch('/location-sharing', ...requireCollectionPartner, patchPartnerLocationSharing);

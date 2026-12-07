@@ -328,6 +328,8 @@ function formatPartnerProfileRow(row) {
     fullName: row.full_name,
     email: row.email,
     phone: row.phone ?? null,
+    defaultAddress: row.default_address ?? null,
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : true,
     availabilityStatus: row.availability_status || 'UNAVAILABLE',
     latitude: row.latitude !== null && row.latitude !== undefined ? Number(row.latitude) : null,
     longitude: row.longitude !== null && row.longitude !== undefined ? Number(row.longitude) : null,
@@ -361,6 +363,8 @@ export async function getPartnerLogisticsProfile({ partnerId }) {
        u.full_name,
        u.email,
        u.phone,
+       u.default_address,
+       u.is_active,
        u.availability_status,
        u.latitude,
        u.longitude,
@@ -386,6 +390,90 @@ export async function getPartnerLogisticsProfile({ partnerId }) {
   }
 
   return formatPartnerProfileRow(result.rows[0]);
+}
+
+/**
+ * Updates editable self-profile fields for a COLLECTION_PARTNER without changing
+ * Admin-controlled eligibility (is_active), max_active_jobs, or availability_status.
+ */
+export async function updatePartnerProfile({
+  partnerId,
+  fullName,
+  phone,
+  defaultAddress,
+  serviceArea,
+  serviceRadiusKm,
+  latitude,
+  longitude,
+}) {
+  await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+
+  const setClauses = [];
+  const params = [];
+
+  if (fullName !== undefined) {
+    params.push(fullName);
+    setClauses.push(`full_name = $${params.length}`);
+  }
+  if (phone !== undefined) {
+    params.push(phone);
+    setClauses.push(`phone = $${params.length}`);
+  }
+  if (defaultAddress !== undefined) {
+    params.push(defaultAddress);
+    setClauses.push(`default_address = $${params.length}`);
+  }
+  if (serviceArea !== undefined) {
+    params.push(serviceArea);
+    setClauses.push(`service_area = $${params.length}`);
+  }
+  if (serviceRadiusKm !== undefined) {
+    params.push(serviceRadiusKm);
+    setClauses.push(`service_radius_km = $${params.length}`);
+  }
+  if (latitude !== undefined && longitude !== undefined) {
+    params.push(latitude);
+    setClauses.push(`latitude = $${params.length}`);
+    params.push(longitude);
+    setClauses.push(`longitude = $${params.length}`);
+    setClauses.push(
+      latitude === null && longitude === null
+        ? 'last_location_updated_at = NULL'
+        : 'last_location_updated_at = NOW()'
+    );
+  }
+
+  if (setClauses.length === 0) {
+    throw createHttpError(400, 'Provide at least one partner profile field to update.');
+  }
+
+  setClauses.push('updated_at = NOW()');
+  params.push(partnerId);
+  const idIdx = params.length;
+  params.push(ROLES.COLLECTION_PARTNER);
+  const roleIdx = params.length;
+
+  await query(
+    `UPDATE users
+     SET ${setClauses.join(', ')}
+     WHERE id = $${idIdx} AND role = $${roleIdx}`,
+    params
+  );
+
+  const updatedProfile = await getPartnerLogisticsProfile({ partnerId });
+
+  if (updatedProfile.availabilityStatus === PARTNER_AVAILABILITY_STATUSES.AVAILABLE) {
+    const retryResult = await retryEligibleUnassignedPickups({
+      actorId: partnerId,
+      actorRole: ROLES.COLLECTION_PARTNER,
+    }).catch(() => null);
+    if (retryResult?.assignedCount > 0) {
+      return getPartnerLogisticsProfile({ partnerId });
+    }
+  }
+
+  return updatedProfile;
 }
 
 /**

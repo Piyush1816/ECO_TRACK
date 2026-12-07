@@ -19,6 +19,7 @@ import {
   closePool,
   ensureAiConversationHistorySchema,
   ensureBatchRecoverySchema,
+  ensureDefaultLocationSettingsSchema,
   ensureLiveLogisticsSchema,
   ensureLogisticsDispatchSchema,
   ensurePickupDeviceItemsSchema,
@@ -46,6 +47,7 @@ async function warmDatabaseSchemasInBackground() {
     await ensurePickupDeviceItemsSchema();
     await ensureLogisticsDispatchSchema();
     await ensureLiveLogisticsSchema();
+    await ensureDefaultLocationSettingsSchema();
     await ensureBatchRecoverySchema();
     await ensureAiConversationHistorySchema();
     await ensurePickupIdempotencySchema();

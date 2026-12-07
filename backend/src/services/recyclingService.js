@@ -1229,7 +1229,9 @@ export async function verifyIncomingDelivery({
 export async function getRecyclerFacilityProfile({ recyclerId }) {
   await ensureLogisticsDispatchSchema();
   const res = await query(
-    `SELECT id, full_name, email, facility_name, facility_address, service_area, latitude, longitude, last_location_updated_at
+    `SELECT
+       id, full_name, email, phone, facility_name, facility_address,
+       service_area, latitude, longitude, last_location_updated_at
      FROM users
      WHERE id = $1 AND role = $2`,
     [recyclerId, ROLES.RECYCLER]
@@ -1244,6 +1246,7 @@ export async function getRecyclerFacilityProfile({ recyclerId }) {
     id: row.id,
     fullName: row.full_name,
     email: row.email,
+    phone: row.phone ?? null,
     facilityName: row.facility_name ?? row.full_name,
     facilityAddress: row.facility_address ?? null,
     serviceArea: row.service_area ?? null,
@@ -1254,10 +1257,13 @@ export async function getRecyclerFacilityProfile({ recyclerId }) {
 }
 
 /**
- * Updates the authenticated RECYCLER's facility name, address, service area, and optional coordinates.
+ * Updates the authenticated RECYCLER's contact info, facility name, address,
+ * service area/city, and optional GPS coordinates.
  */
 export async function updateRecyclerFacilityProfile({
   recyclerId,
+  fullName,
+  phone,
   facilityName,
   facilityAddress,
   serviceArea,
@@ -1268,6 +1274,14 @@ export async function updateRecyclerFacilityProfile({
   const setClauses = [];
   const params = [];
 
+  if (fullName !== undefined) {
+    params.push(fullName);
+    setClauses.push(`full_name = $${params.length}`);
+  }
+  if (phone !== undefined) {
+    params.push(phone);
+    setClauses.push(`phone = $${params.length}`);
+  }
   if (facilityName !== undefined) {
     params.push(facilityName);
     setClauses.push(`facility_name = $${params.length}`);
@@ -1285,13 +1299,18 @@ export async function updateRecyclerFacilityProfile({
     setClauses.push(`latitude = $${params.length}`);
     params.push(longitude);
     setClauses.push(`longitude = $${params.length}`);
-    setClauses.push('last_location_updated_at = NOW()');
+    setClauses.push(
+      latitude === null && longitude === null
+        ? 'last_location_updated_at = NULL'
+        : 'last_location_updated_at = NOW()'
+    );
   }
 
   if (setClauses.length === 0) {
-    throw createHttpError(400, 'Provide at least one facility field to update.');
+    throw createHttpError(400, 'Provide at least one facility or contact profile field to update.');
   }
 
+  setClauses.push('updated_at = NOW()');
   params.push(recyclerId);
   const idIdx = params.length;
   params.push(ROLES.RECYCLER);

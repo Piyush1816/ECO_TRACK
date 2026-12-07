@@ -5,7 +5,6 @@ import {
   Download,
   Sparkles,
   Loader2,
-  AlertTriangle,
   CheckCircle2,
   Truck,
   Recycle,

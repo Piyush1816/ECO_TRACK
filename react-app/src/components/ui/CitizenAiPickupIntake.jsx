@@ -65,6 +65,9 @@ function createInitialMessages() {
 export default function CitizenAiPickupIntake({
   categories = [],
   isAiConfigured = true,
+  defaultCitizenPickupLocation = 'Lovely Professional University (LPU), Phagwara, Punjab, India',
+  savedUserAddress = '',
+  savedServiceArea = '',
   onPickupCreated = null,
   onViewPickupTracking = null,
   onHistoryRefresh = null,
@@ -411,35 +414,73 @@ export default function CitizenAiPickupIntake({
           <div ref={transcriptEndRef} />
         </div>
 
-        {/* Starter / Quick-Reply Prompts */}
+        {/* Starter / Quick-Reply Prompts + Optional Location Suggestion */}
         {!submissionResult && (
-          <div className="px-5 py-3 border-t border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1B3037]">
-            <p className="text-[11px] font-medium text-[#25343A]/65 dark:text-[#A9BEC0] mb-2">
-              {messages.length <= 1 ? 'Example requests' : 'Suggested replies'}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {(messages.length <= 1
-                ? STARTER_PROMPTS
-                : suggestedQuickReplies.length > 0
-                  ? suggestedQuickReplies
-                  : []
-              ).map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={sending || confirming || !isAiConfigured}
-                  onClick={() => handleSendMessage(prompt)}
-                  className="text-left text-xs px-3 py-1.5 rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] hover:border-[#087F8C] dark:hover:border-[#54D6BE] transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  {prompt}
-                </button>
-              ))}
-              {messages.length > 1 && suggestedQuickReplies.length === 0 && (
-                <span className="text-xs text-[#25343A]/60 dark:text-[#A9BEC0]">
-                  Type your next detail below (address, preferred date, estimated weight, or service area).
-                </span>
-              )}
+          <div className="px-4 py-3 border-t border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1B3037] space-y-2.5">
+            <div>
+              <p className="text-[11px] font-medium text-[#25343A]/65 dark:text-[#A9BEC0] mb-1.5">
+                {messages.length <= 1 ? 'Example requests' : 'Suggested replies'}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {(messages.length <= 1
+                  ? STARTER_PROMPTS
+                  : suggestedQuickReplies.length > 0
+                    ? suggestedQuickReplies
+                    : []
+                ).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={sending || confirming || !isAiConfigured}
+                    onClick={() => handleSendMessage(prompt)}
+                    className="text-left text-xs px-2.5 py-1.5 rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] hover:border-[#087F8C] dark:hover:border-[#54D6BE] transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+                {messages.length > 1 && suggestedQuickReplies.length === 0 && (
+                  <span className="text-xs text-[#25343A]/60 dark:text-[#A9BEC0]">
+                    Type your next detail below (address, preferred date, estimated weight, or service area).
+                  </span>
+                )}
+              </div>
             </div>
+
+            {!draftPickup.pickupAddress && (savedUserAddress || defaultCitizenPickupLocation) && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2EAE9]/70 dark:border-[#30464C]/70 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                  <MapPin className="w-3.5 h-3.5 text-[#087F8C] dark:text-[#54D6BE]" />
+                  Quick location fill (editable before sending):
+                </span>
+                {savedUserAddress ? (
+                  <button
+                    type="button"
+                    disabled={sending || confirming || !isAiConfigured}
+                    onClick={() =>
+                      setInputText(
+                        `Pickup address: ${savedUserAddress}${savedServiceArea ? `. Service area: ${savedServiceArea}` : ''}`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border border-[#087F8C]/35 bg-[#087F8C]/10 text-[#123F46] dark:text-[#54D6BE] hover:bg-[#087F8C]/15 transition-colors cursor-pointer"
+                  >
+                    Use Saved Address
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={sending || confirming || !isAiConfigured}
+                    onClick={() =>
+                      setInputText(
+                        `Pickup address: ${defaultCitizenPickupLocation}. Service area: LPU, Phagwara`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 transition-colors cursor-pointer"
+                  >
+                    Suggested Default: {defaultCitizenPickupLocation}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

@@ -2,13 +2,149 @@ import {
   registerCitizen,
   loginUser,
   getAuthoritativeUserProfile,
+  updateUserProfile,
 } from '../services/authService.js';
 import { ROLES } from '../utils/constants.js';
 import {
   isValidEmail,
   isValidFullName,
   isValidPassword,
+  findForbiddenFields,
 } from '../utils/validators.js';
+import { validateCoordinatePair } from '../utils/geo.js';
+
+export const FORBIDDEN_SELF_PROFILE_FIELDS = Object.freeze([
+  'id',
+  'userId',
+  'user_id',
+  'email',
+  'role',
+  'userRole',
+  'user_role',
+  'isActive',
+  'is_active',
+  'password',
+  'passwordHash',
+  'password_hash',
+  'maxActiveJobs',
+  'max_active_jobs',
+  'availabilityStatus',
+  'availability_status',
+  'permissions',
+]);
+
+export function validateProfileUpdatePayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, FORBIDDEN_SELF_PROFILE_FIELDS);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Protected account identity and authorization fields (email, role, active status, ID, or admin limits) cannot be modified from profile settings.',
+      details: { restrictedFields },
+    };
+  }
+
+  const errors = {};
+  const data = {};
+
+  if (Object.prototype.hasOwnProperty.call(body, 'fullName')) {
+    if (!isValidFullName(body.fullName)) {
+      errors.fullName = 'Full name must be between 2 and 120 characters.';
+    } else {
+      data.fullName = body.fullName.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'phone')) {
+    if (
+      body.phone !== null &&
+      (typeof body.phone !== 'string' || body.phone.trim().length > 32)
+    ) {
+      errors.phone = 'Phone number must be a text string of at most 32 characters.';
+    } else {
+      data.phone =
+        body.phone === null || body.phone.trim() === '' ? null : body.phone.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'defaultAddress')) {
+    if (
+      body.defaultAddress !== null &&
+      (typeof body.defaultAddress !== 'string' || body.defaultAddress.trim().length > 500)
+    ) {
+      errors.defaultAddress =
+        'Default address must be a text string of at most 500 characters.';
+    } else {
+      data.defaultAddress =
+        body.defaultAddress === null || body.defaultAddress.trim() === ''
+          ? null
+          : body.defaultAddress.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'serviceArea')) {
+    if (
+      body.serviceArea !== null &&
+      (typeof body.serviceArea !== 'string' || body.serviceArea.trim().length > 120)
+    ) {
+      errors.serviceArea =
+        'Service area must be a text string of at most 120 characters.';
+    } else {
+      data.serviceArea =
+        body.serviceArea === null || body.serviceArea.trim() === ''
+          ? null
+          : body.serviceArea.trim();
+    }
+  }
+
+  const hasCoords =
+    Object.prototype.hasOwnProperty.call(body, 'latitude') ||
+    Object.prototype.hasOwnProperty.call(body, 'longitude');
+
+  if (hasCoords) {
+    if (
+      (body.latitude === null || body.latitude === '') &&
+      (body.longitude === null || body.longitude === '')
+    ) {
+      data.latitude = null;
+      data.longitude = null;
+    } else {
+      const coordCheck = validateCoordinatePair(body.latitude, body.longitude, {
+        required: false,
+        fieldPrefix: 'Profile',
+      });
+      if (coordCheck.errors.length > 0) {
+        errors.location = coordCheck.errors.join(' ');
+      } else {
+        data.latitude = coordCheck.latitude;
+        data.longitude = coordCheck.longitude;
+      }
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Validation failed.',
+      details: errors,
+    };
+  }
+
+  if (Object.keys(data).length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Provide at least one editable profile field to update.',
+    };
+  }
+
+  return { ok: true, data };
+}
 
 /**
  * POST /api/v1/auth/register
@@ -116,6 +252,35 @@ export async function getMe(req, res, next) {
   try {
     const user = await getAuthoritativeUserProfile(req.user.id);
     return res.status(200).json({ user });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
+ * PATCH /api/v1/auth/me
+ * Updates the authenticated user's editable profile fields (fullName, phone,
+ * defaultAddress, serviceArea, and optional saved GPS coordinates).
+ */
+export async function updateMe(req, res, next) {
+  try {
+    const validation = validateProfileUpdatePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const user = await updateUserProfile({
+      userId: req.user.id,
+      ...validation.data,
+    });
+
+    return res.status(200).json({
+      message: 'Profile updated successfully.',
+      user,
+    });
   } catch (error) {
     return next(error);
   }

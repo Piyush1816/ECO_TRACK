@@ -3,6 +3,7 @@ import {
   withTransaction,
   ensureLogisticsDispatchSchema,
   ensureLiveLogisticsSchema,
+  ensureDefaultLocationSettingsSchema,
 } from '../config/db.js';
 import {
   DISPATCH_ASSIGNMENT_SOURCES,
@@ -15,6 +16,7 @@ import {
 import { extractStoredDeviceItems } from '../utils/deviceItems.js';
 import {
   ACTIVE_WORKLOAD_STATUSES,
+  DEFAULT_LOCATION_SUGGESTIONS,
   autoAssignPickupInTransaction,
   fetchPickupLogisticsEvents,
   getDispatchSettings,
@@ -46,6 +48,7 @@ function createHttpError(statusCode, message) {
 export async function getAdminLogisticsOverview() {
   await ensureLogisticsDispatchSchema();
   await ensureLiveLogisticsSchema();
+  await ensureDefaultLocationSettingsSchema();
   await processExpiredAssignments().catch(() => {});
 
   const dispatchSettings = await getDispatchSettings();
@@ -207,6 +210,15 @@ export async function getAdminLogisticsOverview() {
       acceptanceTimeoutMinutes: Number(
         dispatchSettings.acceptanceTimeoutMinutes || 30
       ),
+      defaultCitizenPickupLocation:
+        dispatchSettings.defaultCitizenPickupLocation ||
+        DEFAULT_LOCATION_SUGGESTIONS.citizenPickupLocation,
+      defaultPartnerServiceArea:
+        dispatchSettings.defaultPartnerServiceArea ||
+        DEFAULT_LOCATION_SUGGESTIONS.partnerServiceArea,
+      defaultRecyclerCity:
+        dispatchSettings.defaultRecyclerCity ||
+        DEFAULT_LOCATION_SUGGESTIONS.recyclerCity,
     },
     deliveries: {
       total: Number(d.total_deliveries || 0),
@@ -688,6 +700,9 @@ export async function updateAdminLogisticsAutomation({
   journeyStartDelayMinutes = null,
   pickupTransitDelayMinutes = null,
   deliveryTransitDelayMinutes = null,
+  defaultCitizenPickupLocation = null,
+  defaultPartnerServiceArea = null,
+  defaultRecyclerCity = null,
 }) {
   if (!adminId) {
     throw createHttpError(403, 'Administrator authentication is required.');
@@ -695,6 +710,7 @@ export async function updateAdminLogisticsAutomation({
 
   await ensureLogisticsDispatchSchema();
   await ensureLiveLogisticsSchema();
+  await ensureDefaultLocationSettingsSchema();
 
   const pausedBool =
     typeof automationPaused === 'boolean' ? automationPaused : null;
@@ -709,6 +725,14 @@ export async function updateAdminLogisticsAutomation({
       ? Math.round(Math.max(min, Math.min(max, Number(val))) * 100) / 100
       : null;
 
+  const normalizeLocation = (val, maxLen) => {
+    if (val === null || val === undefined) return null;
+    if (typeof val !== 'string') return null;
+    const trimmed = val.trim();
+    if (trimmed.length < 2 || trimmed.length > maxLen) return null;
+    return trimmed;
+  };
+
   const staleThresholdInt = clampInt(staleLocationThresholdMinutes, 5, 240);
   const serviceRadiusNum = clampFloat(defaultServiceRadiusKm, 1, 500);
   const maxActiveJobsInt = clampInt(maxActiveJobsPerPartner, 1, 50);
@@ -716,6 +740,9 @@ export async function updateAdminLogisticsAutomation({
   const journeyStartInt = clampInt(journeyStartDelayMinutes, 5, 1440);
   const pickupTransitInt = clampInt(pickupTransitDelayMinutes, 10, 2880);
   const deliveryTransitInt = clampInt(deliveryTransitDelayMinutes, 10, 4320);
+  const citizenDefaultLoc = normalizeLocation(defaultCitizenPickupLocation, 255);
+  const partnerDefaultArea = normalizeLocation(defaultPartnerServiceArea, 255);
+  const recyclerDefaultCity = normalizeLocation(defaultRecyclerCity, 160);
 
   await query(
     `UPDATE dispatch_settings
@@ -727,6 +754,9 @@ export async function updateAdminLogisticsAutomation({
          journey_start_delay_minutes = COALESCE($6, journey_start_delay_minutes),
          pickup_transit_delay_minutes = COALESCE($7, pickup_transit_delay_minutes),
          delivery_transit_delay_minutes = COALESCE($8, delivery_transit_delay_minutes),
+         default_citizen_pickup_location = COALESCE($9, default_citizen_pickup_location),
+         default_partner_service_area = COALESCE($10, default_partner_service_area),
+         default_recycler_city = COALESCE($11, default_recycler_city),
          updated_at = NOW()
      WHERE id = 1`,
     [
@@ -738,6 +768,9 @@ export async function updateAdminLogisticsAutomation({
       journeyStartInt,
       pickupTransitInt,
       deliveryTransitInt,
+      citizenDefaultLoc,
+      partnerDefaultArea,
+      recyclerDefaultCity,
     ]
   );
 
@@ -755,6 +788,42 @@ export async function updateAdminLogisticsAutomation({
     deliveryTransitDelayMinutes: Number(
       settings.deliveryTransitDelayMinutes || 120
     ),
+    defaultCitizenPickupLocation:
+      settings.defaultCitizenPickupLocation ||
+      DEFAULT_LOCATION_SUGGESTIONS.citizenPickupLocation,
+    defaultPartnerServiceArea:
+      settings.defaultPartnerServiceArea ||
+      DEFAULT_LOCATION_SUGGESTIONS.partnerServiceArea,
+    defaultRecyclerCity:
+      settings.defaultRecyclerCity ||
+      DEFAULT_LOCATION_SUGGESTIONS.recyclerCity,
+  };
+}
+
+/**
+ * Updates configurable default demonstration locations without modifying any
+ * historical pickup requests or existing saved user profiles (ADMIN only).
+ */
+export async function updateAdminDefaultLocations({
+  adminId,
+  defaultCitizenPickupLocation = null,
+  defaultPartnerServiceArea = null,
+  defaultRecyclerCity = null,
+}) {
+  const settings = await updateAdminLogisticsAutomation({
+    adminId,
+    defaultCitizenPickupLocation,
+    defaultPartnerServiceArea,
+    defaultRecyclerCity,
+  });
+
+  return {
+    citizenPickupLocation: settings.defaultCitizenPickupLocation,
+    partnerServiceArea: settings.defaultPartnerServiceArea,
+    recyclerCity: settings.defaultRecyclerCity,
+    defaultCitizenPickupLocation: settings.defaultCitizenPickupLocation,
+    defaultPartnerServiceArea: settings.defaultPartnerServiceArea,
+    defaultRecyclerCity: settings.defaultRecyclerCity,
   };
 }
 

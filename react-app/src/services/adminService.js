@@ -38,6 +38,9 @@ export function updateAdminLogisticsAutomation({
   journeyStartDelayMinutes = null,
   pickupTransitDelayMinutes = null,
   deliveryTransitDelayMinutes = null,
+  defaultCitizenPickupLocation = null,
+  defaultPartnerServiceArea = null,
+  defaultRecyclerCity = null,
 }) {
   const payload = {};
   if (typeof automationPaused === 'boolean') {
@@ -57,7 +60,34 @@ export function updateAdminLogisticsAutomation({
       payload[key] = Number(val);
     }
   }
+  if (typeof defaultCitizenPickupLocation === 'string' && defaultCitizenPickupLocation.trim()) {
+    payload.defaultCitizenPickupLocation = defaultCitizenPickupLocation.trim();
+  }
+  if (typeof defaultPartnerServiceArea === 'string' && defaultPartnerServiceArea.trim()) {
+    payload.defaultPartnerServiceArea = defaultPartnerServiceArea.trim();
+  }
+  if (typeof defaultRecyclerCity === 'string' && defaultRecyclerCity.trim()) {
+    payload.defaultRecyclerCity = defaultRecyclerCity.trim();
+  }
   return apiPatch('/admin/logistics/automation', payload);
+}
+
+export function updateAdminDefaultLocations({
+  defaultCitizenPickupLocation,
+  defaultPartnerServiceArea,
+  defaultRecyclerCity,
+}) {
+  const payload = {};
+  if (defaultCitizenPickupLocation !== undefined) {
+    payload.defaultCitizenPickupLocation = String(defaultCitizenPickupLocation).trim();
+  }
+  if (defaultPartnerServiceArea !== undefined) {
+    payload.defaultPartnerServiceArea = String(defaultPartnerServiceArea).trim();
+  }
+  if (defaultRecyclerCity !== undefined) {
+    payload.defaultRecyclerCity = String(defaultRecyclerCity).trim();
+  }
+  return apiPatch('/admin/settings/default-locations', payload);
 }
 
 export function resolveAdminPickupException(pickupId, { resolutionNotes }) {

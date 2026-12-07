@@ -1,5 +1,6 @@
 import {
   getPartnerLogisticsProfile,
+  updatePartnerProfile,
   updatePartnerAvailability,
   updatePartnerLocation,
   updatePartnerLocationSharing,
@@ -20,6 +21,7 @@ import {
 } from '../services/partnerService.js';
 import { isValidUuid } from '../utils/validators.js';
 import {
+  validatePartnerProfilePayload,
   validatePartnerAvailabilityPayload,
   validatePartnerLocationPayload,
   validatePartnerLocationSharingPayload,
@@ -37,6 +39,30 @@ export async function getPartnerProfile(req, res, next) {
   try {
     const profile = await getPartnerLogisticsProfile({ partnerId: req.user.id });
     return res.status(200).json({ profile });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function patchPartnerProfile(req, res, next) {
+  try {
+    const validation = validatePartnerProfilePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const profile = await updatePartnerProfile({
+      partnerId: req.user.id,
+      ...validation.data,
+    });
+
+    return res.status(200).json({
+      message: 'Partner profile updated successfully.',
+      profile,
+    });
   } catch (error) {
     return next(error);
   }

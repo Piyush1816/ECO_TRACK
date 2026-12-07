@@ -3,10 +3,8 @@ import {
   MapPin,
   Navigation,
   Truck,
-  Factory,
   Clock,
   AlertTriangle,
-  CheckCircle2,
   Sparkles,
   FlaskConical,
   ShieldAlert,
@@ -77,14 +75,41 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
     Boolean(liveLoc?.coordinates) &&
     typeof liveLoc.coordinates.latitude === 'number' &&
     typeof liveLoc.coordinates.longitude === 'number';
+  const accuracyM = liveLoc?.coordinates?.accuracyM ?? liveLoc?.accuracyM ?? null;
+  const visibilityMessage =
+    liveLoc?.statusMessage ||
+    liveLoc?.visibilityReason ||
+    'Live partner coordinates are only shared while your pickup is in active transit and partner browser GPS sharing is enabled.';
+
   const routeEstimate = liveLoc?.routeEstimate || null;
+  const routeDistanceKm =
+    routeEstimate?.distanceRemainingKm ?? routeEstimate?.distanceKm ?? null;
+  const etaMin =
+    routeEstimate?.estimatedArrivalMinutesRange?.min ??
+    routeEstimate?.estimatedMinutesMin ??
+    null;
+  const etaMax =
+    routeEstimate?.estimatedArrivalMinutesRange?.max ??
+    routeEstimate?.estimatedMinutesMax ??
+    null;
 
   const milestones = journeySummary?.milestones || [];
+  const computedCompleted = milestones.filter(
+    (m) => m.completed === true || m.state === 'COMPLETED'
+  ).length;
   const completedCount =
-    journeySummary?.completedMilestonesCount ??
-    (milestones.filter((m) => m.state === 'COMPLETED').length || 1);
-  const totalCount = journeySummary?.totalMilestonesCount || 11;
-  const progressPct = Math.min(100, Math.round((completedCount / totalCount) * 100));
+    typeof journeySummary?.completedStepsCount === 'number'
+      ? journeySummary.completedStepsCount
+      : typeof journeySummary?.completedMilestonesCount === 'number'
+        ? journeySummary.completedMilestonesCount
+        : computedCompleted || 1;
+  const totalCount =
+    typeof journeySummary?.totalStepsCount === 'number'
+      ? journeySummary.totalStepsCount
+      : typeof journeySummary?.totalMilestonesCount === 'number'
+        ? journeySummary.totalMilestonesCount
+        : milestones.length || 11;
+  const progressPct = Math.min(100, Math.round((completedCount / Math.max(1, totalCount)) * 100));
 
   const markerPos = computePartnerMapPosition(pickup.status, pickup);
 
@@ -107,17 +132,18 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* 11-Milestone Progress Bar Header */}
-      <div className="rounded-xl border border-[#E2EAE9] dark:border-[#30464C] bg-[#F5F9F8] dark:bg-[#1A262A] p-3.5 space-y-2.5">
+      <div className="rounded-xl border border-[#E2EAE9] dark:border-[#30464C] bg-[#F5F9F8] dark:bg-[#1A262A] p-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#123F46] dark:text-[#EAF3F3]">
               <Navigation className="w-3.5 h-3.5 text-[#087F8C] dark:text-[#54D6BE]" />
-              End-to-End Collection & Recycling Journey
+              End-to-End Journey Progress
             </span>
-            <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-white dark:bg-[#25343A] text-[#087F8C] dark:text-[#54D6BE] border border-[#E2EAE9] dark:border-[#30464C]">
-              {completedCount} / {totalCount} Milestones
+            <span className="text-[#25343A]/40 dark:text-[#A9BEC0]/40" aria-hidden="true">·</span>
+            <span className="font-mono font-semibold tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
+              {completedCount}/{totalCount} milestones ({progressPct}%)
             </span>
           </div>
 
@@ -129,7 +155,7 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#087F8C] text-white hover:bg-[#123F46] disabled:opacity-60 transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{aiLoading ? 'Analyzing Journey...' : 'Ask Live Logistics Agent'}</span>
+              <span>{aiLoading ? 'Analyzing...' : 'Live Logistics AI'}</span>
             </button>
 
             <button
@@ -139,7 +165,7 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
             >
               <FlaskConical className="w-3.5 h-3.5" />
               <span>
-                {showSimulation ? 'Hide Academic Demo' : 'Academic Simulation Demo'}
+                {showSimulation ? 'Hide Demo' : 'Simulation Demo'}
               </span>
             </button>
           </div>
@@ -154,50 +180,51 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
       </div>
 
       {/* Live GPS Route & Telemetry Map Panel */}
-      <div className="rounded-xl border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1F2C30] p-3.5 space-y-3">
+      <div className="rounded-xl border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1F2C30] p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-              Partner Live Location & Route Telemetry
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+              Live Location & Route Status
             </span>
+            <span className="text-[#25343A]/40 dark:text-[#A9BEC0]/40" aria-hidden="true">·</span>
             {trackingState === 'LIVE_GPS' && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                <Radio className="w-3 h-3 animate-pulse" />
-                LIVE BROWSER GPS
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <Radio className="w-3 h-3" />
+                Live Browser GPS
               </span>
             )}
             {trackingState === 'STALE_GPS' && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="w-3 h-3" />
-                STALE GPS ({liveLoc?.ageMinutes ?? '?'}m ago)
+                Stale GPS ({liveLoc?.ageMinutes ?? '?'}m ago)
               </span>
             )}
             {trackingState === 'SHARING_DISABLED' && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                GPS SHARING OFF — MANUAL MILESTONES
+              <span className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                GPS Sharing Off · Milestone Tracking
               </span>
             )}
             {!['LIVE_GPS', 'STALE_GPS', 'SHARING_DISABLED'].includes(trackingState) && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <span className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
                 {trackingState.replace(/_/g, ' ')}
               </span>
             )}
           </div>
 
           {liveLoc?.lastUpdatedAt && (
-            <span className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0] flex items-center gap-1">
+            <span className="text-[11px] font-mono tabular-nums text-[#25343A]/70 dark:text-[#A9BEC0] flex items-center gap-1">
               <Clock className="w-3 h-3" />
-              Last GPS ping: {formatRelativeTime(liveLoc.lastUpdatedAt)}
+              Last GPS: {formatRelativeTime(liveLoc.lastUpdatedAt)}
             </span>
           )}
         </div>
 
         <svg
-          viewBox="0 0 470 175"
-          className="w-full h-40 rounded-lg bg-gradient-to-br from-[#F1F7F6] to-[#E3F0EE] dark:from-[#172226] dark:to-[#121B1E] border border-[#E2EAE9] dark:border-[#2C3E44]"
+          viewBox="0 0 470 165"
+          className="w-full h-36 rounded-lg bg-gradient-to-br from-[#F1F7F6] to-[#E3F0EE] dark:from-[#172226] dark:to-[#121B1E] border border-[#E2EAE9] dark:border-[#2C3E44]"
         >
           <polyline
-            points="65,140 230,65 405,135"
+            points="65,132 230,60 405,128"
             fill="none"
             stroke="#087F8C"
             strokeWidth="3"
@@ -206,10 +233,10 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
           />
 
           {/* Partner Base Node */}
-          <circle cx="65" cy="140" r="9" fill="#123F46" />
+          <circle cx="65" cy="132" r="8" fill="#123F46" />
           <text
             x="65"
-            y="162"
+            y="153"
             textAnchor="middle"
             className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
           >
@@ -217,21 +244,21 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
           </text>
 
           {/* Citizen Pickup Location Node */}
-          <circle cx="230" cy="65" r="10" fill="#087F8C" />
+          <circle cx="230" cy="60" r="9" fill="#087F8C" />
           <text
             x="230"
-            y="42"
+            y="38"
             textAnchor="middle"
             className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
           >
-            Citizen Pickup ({pickup.serviceArea || 'Pickup Site'})
+            Pickup ({pickup.serviceArea || 'Citizen Site'})
           </text>
 
           {/* Designated Recycling Centre Node */}
-          <circle cx="405" cy="135" r="10" fill="#059669" />
+          <circle cx="405" cy="128" r="9" fill="#059669" />
           <text
             x="405"
-            y="158"
+            y="150"
             textAnchor="middle"
             className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
           >
@@ -240,12 +267,12 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
 
           {/* Partner Vehicle Position Marker */}
           {pickup.assignedPartner && (
-            <g transform={`translate(${markerPos.x}, ${markerPos.y})`}>
+            <g transform={`translate(${markerPos.x}, ${Math.max(48, markerPos.y - 6)})`}>
               {trackingState === 'LIVE_GPS' && (
-                <circle r="15" fill="#10B981" fillOpacity="0.25" />
+                <circle r="14" fill="#10B981" fillOpacity="0.25" />
               )}
               <circle
-                r="8"
+                r="7.5"
                 fill={
                   trackingState === 'LIVE_GPS'
                     ? '#059669'
@@ -261,23 +288,22 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
         </svg>
 
         {/* Coordinate & Estimated Arrival Telemetry Footer */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
           <div className="rounded-lg bg-[#F5F9F8] dark:bg-[#172226] p-2.5 border border-[#E2EAE9] dark:border-[#2C3E44]">
             <p className="text-[11px] font-semibold text-[#25343A]/70 dark:text-[#A9BEC0] flex items-center gap-1">
               <MapPin className="w-3.5 h-3.5 text-[#087F8C]" />
               Authorized Partner Coordinates
             </p>
             {hasAuthorizedCoords ? (
-              <p className="mt-1 font-mono text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+              <p className="mt-1 font-mono tabular-nums text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
                 {liveLoc.coordinates.latitude.toFixed(5)},{' '}
                 {liveLoc.coordinates.longitude.toFixed(5)}
-                {liveLoc.accuracyM ? ` (±${Math.round(liveLoc.accuracyM)}m)` : ''}
-                {liveLoc.isStale ? ' [STALE — NOT LIVE]' : ' [LIVE]'}
+                {accuracyM ? ` (±${Math.round(accuracyM)}m)` : ''}
+                {liveLoc.isStale ? ' · Stale' : ' · Live'}
               </p>
             ) : (
               <p className="mt-1 text-[11px] text-[#25343A]/75 dark:text-[#A9BEC0]">
-                {liveLoc?.visibilityReason ||
-                  'Live partner coordinates are only shared while your pickup is in active transit and partner browser GPS sharing is enabled.'}
+                {visibilityMessage}
               </p>
             )}
           </div>
@@ -285,21 +311,25 @@ export default function LiveJourneyTracker({ pickup, journeySummary = null }) {
           <div className="rounded-lg bg-[#F5F9F8] dark:bg-[#172226] p-2.5 border border-[#E2EAE9] dark:border-[#2C3E44]">
             <p className="text-[11px] font-semibold text-[#25343A]/70 dark:text-[#A9BEC0] flex items-center gap-1">
               <Truck className="w-3.5 h-3.5 text-[#087F8C]" />
-              Route Distance & Estimated Arrival Window
+              Route Distance & ETA Window
             </p>
-            {routeEstimate && !liveLoc?.isStale ? (
-              <p className="mt-1 text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                {routeEstimate.distanceKm} km to {routeEstimate.destinationLabel} •{' '}
-                <span className="text-[#087F8C] dark:text-[#54D6BE]">
-                  Estimated ~{routeEstimate.estimatedMinutesMin}–
-                  {routeEstimate.estimatedMinutesMax} mins
-                </span>
+            {routeEstimate && routeDistanceKm !== null && !liveLoc?.isStale ? (
+              <p className="mt-1 text-xs font-semibold tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {routeDistanceKm} km to {routeEstimate.destinationLabel || 'destination'}
+                {etaMin !== null && etaMax !== null ? (
+                  <>
+                    {' · '}
+                    <span className="text-[#087F8C] dark:text-[#54D6BE]">
+                      ~{etaMin}–{etaMax} mins
+                    </span>
+                  </>
+                ) : null}
               </p>
             ) : (
               <p className="mt-1 text-[11px] text-[#25343A]/75 dark:text-[#A9BEC0]">
                 {liveLoc?.isStale
-                  ? 'ETA withheld because partner GPS update is stale. Tracking relies on verified milestone timestamps.'
-                  : 'Estimated arrival window appears automatically when live partner and destination GPS coordinates are active.'}
+                  ? 'ETA withheld because partner GPS update is stale. Tracking relies on verified milestones.'
+                  : 'ETA appears automatically when live partner and destination GPS coordinates are active.'}
               </p>
             )}
           </div>

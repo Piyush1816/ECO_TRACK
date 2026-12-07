@@ -2,12 +2,8 @@ import {
   FileCheck2,
   Recycle,
   Award,
-  BarChart3,
   CheckCircle2,
   AlertTriangle,
-  XCircle,
-  Scale,
-  ShieldCheck,
 } from 'lucide-react';
 import Card from './Card';
 import Badge from './Badge';

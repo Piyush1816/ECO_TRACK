@@ -129,11 +129,18 @@ export function calculateCitizenMetrics(pickups = [], totalItemsOverride = null)
     'DELIVERY_IN_PROGRESS',
     'AWAITING_RECYCLER_VERIFICATION',
   ]);
+  const pendingStatuses = new Set([
+    'PENDING',
+    'UNASSIGNED',
+    'REASSIGNMENT_REQUIRED',
+    'ASSIGNED',
+  ]);
   const completedStatuses = new Set(['DELIVERED', 'RECYCLED']);
 
   const totalRequests =
     typeof totalItemsOverride === 'number' ? totalItemsOverride : pickups.length;
   const activeRequests = pickups.filter((p) => activeStatuses.has(p.status)).length;
+  const pendingRequests = pickups.filter((p) => pendingStatuses.has(p.status)).length;
   const completedRequests = pickups.filter((p) => completedStatuses.has(p.status)).length;
 
   const totalVerifiedWeight = pickups.reduce((sum, p) => {
@@ -150,6 +157,7 @@ export function calculateCitizenMetrics(pickups = [], totalItemsOverride = null)
   return {
     totalRequests,
     activeRequests,
+    pendingRequests,
     completedRequests,
     totalVerifiedWeight: Number(totalVerifiedWeight.toFixed(2)),
   };

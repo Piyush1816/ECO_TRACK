@@ -33,6 +33,7 @@ import {
 } from '../../components/ui/WorkspaceFeedback';
 import { useAuth } from '../../hooks/useAuth';
 import { formatApiErrorMessage } from '../../lib/apiClient';
+import { fetchDefaultLocationSettings } from '../../services/authService';
 import {
   getRecyclerFacilityProfile,
   updateRecyclerFacilityProfile,
@@ -81,7 +82,7 @@ const RECYCLER_NEXT_STATUSES = {
 };
 
 export default function RecyclerDashboard() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState('deliveries');
   const [feedback, setFeedback] = useState(null);
 
@@ -160,8 +161,15 @@ export default function RecyclerDashboard() {
   const [editError, setEditError] = useState(null);
   const [updating, setUpdating] = useState(false);
 
-  // Facility location profile form (Stage 9)
+  // Admin-configurable suggested default demonstration city (never invents facility street address or GPS)
+  const [defaultLocations, setDefaultLocations] = useState({
+    defaultRecyclerCity: 'Jalandhar, Punjab, India',
+  });
+
+  // Facility & contact profile form
   const [facilityForm, setFacilityForm] = useState({
+    fullName: '',
+    phone: '',
     facilityName: '',
     facilityAddress: '',
     serviceArea: '',
@@ -271,6 +279,8 @@ export default function RecyclerDashboard() {
       const p = res?.profile;
       if (p) {
         setFacilityForm({
+          fullName: p.fullName || '',
+          phone: p.phone || '',
           facilityName: p.facilityName || p.fullName || '',
           facilityAddress: p.facilityAddress || '',
           serviceArea: p.serviceArea || '',
@@ -314,6 +324,23 @@ export default function RecyclerDashboard() {
     },
     [recoveryPage, recoveryStatusFilter]
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchDefaultLocationSettings({ signal: controller.signal })
+      .then((res) => {
+        if (res?.defaultLocations) {
+          setDefaultLocations((prev) => ({ ...prev, ...res.defaultLocations }));
+        }
+      })
+      .catch(() => {
+        // Non-fatal fallback
+      });
+    // Pre-hydrate summary counts on initial mount
+    loadBatches({ signal: controller.signal });
+    loadRecoveryAuthorizations({ signal: controller.signal });
+    return () => controller.abort();
+  }, [loadBatches, loadRecoveryAuthorizations]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -429,6 +456,11 @@ export default function RecyclerDashboard() {
     setFacilityError(null);
     setFeedback(null);
 
+    if (!facilityForm.fullName.trim() || facilityForm.fullName.trim().length < 2) {
+      setFacilityError('Contact full name must be at least 2 characters.');
+      return;
+    }
+
     const hasLat = facilityForm.latitude.trim() !== '';
     const hasLng = facilityForm.longitude.trim() !== '';
     if (hasLat !== hasLng) {
@@ -439,18 +471,21 @@ export default function RecyclerDashboard() {
     setSavingFacility(true);
     try {
       const res = await updateRecyclerFacilityProfile({
+        fullName: facilityForm.fullName.trim(),
+        phone: facilityForm.phone.trim() || null,
         facilityName: facilityForm.facilityName,
         facilityAddress: facilityForm.facilityAddress,
         serviceArea: facilityForm.serviceArea,
         latitude: hasLat ? facilityForm.latitude : null,
         longitude: hasLng ? facilityForm.longitude : null,
       });
+      await refreshUser?.();
       setFeedback({
         variant: 'success',
-        title: 'Facility Profile Saved',
+        title: 'Facility & Contact Profile Saved',
         message:
           res?.message ||
-          'Recycling centre name, address, and coordinates updated for partner routing.',
+          'Recycling centre details, contact info, and routing coordinates updated.',
       });
     } catch (err) {
       setFacilityError(formatApiErrorMessage(err, 'Unable to update facility profile.'));
@@ -523,7 +558,8 @@ export default function RecyclerDashboard() {
     setDraftAiLoading(true);
     try {
       const res = await analyzeRecyclingWithAi({
-        question: 'Analyze mass balance, recovery percentage, residue ratio, and verification readiness for this draft recycling batch.',
+        prompt:
+          'Analyze mass balance, recovery percentage, residue ratio, and verification readiness for this draft recycling batch.',
         draftBatch: {
           batchCode: createForm.batchCode || 'DRAFT-BATCH',
           totalInputWeightKg: Number(selectedTotalWeightKg.toFixed(3)),
@@ -536,7 +572,9 @@ export default function RecyclerDashboard() {
           linkedCollectionCount: selectedRecordIds.length,
         },
       });
-      setDraftAiAnalysis(res?.data || null);
+      setDraftAiAnalysis(
+        res?.recyclingReport || res?.response?.recyclingReport || null
+      );
     } catch (err) {
       setDraftAiError(formatApiErrorMessage(err, 'Unable to run Recycling Agent analysis.'));
     } finally {
@@ -552,9 +590,11 @@ export default function RecyclerDashboard() {
       const res = await analyzeRecyclingWithAi({
         batchId: batch.id,
         batchCode: batch.batchCode,
-        question: `Analyze mass balance, recovery yield, and verification readiness for batch ${batch.batchCode}.`,
+        prompt: `Analyze mass balance, recovery yield, and verification readiness for batch ${batch.batchCode}.`,
       });
-      setDetailAiAnalysis(res?.data || null);
+      setDetailAiAnalysis(
+        res?.recyclingReport || res?.response?.recyclingReport || null
+      );
     } catch (err) {
       setDetailAiError(formatApiErrorMessage(err, 'Unable to run Recycling Agent analysis.'));
     } finally {
@@ -754,13 +794,13 @@ export default function RecyclerDashboard() {
         </Button>
       }
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
+          <h1 className="text-xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
             Recycling Facility Operations
           </h1>
-          <p className="mt-1 text-sm text-[#25343A]/75 dark:text-[#A9BEC0]">
-            Verify incoming e-waste deliveries from collection partners, manage processing batches, and report recovery yields.
+          <p className="mt-0.5 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+            Verify incoming e-waste deliveries, manage processing batches, and report recovery yields.
           </p>
         </div>
         <Button
@@ -777,6 +817,97 @@ export default function RecyclerDashboard() {
           <span>Refresh</span>
         </Button>
       </div>
+
+      {/* Compact 4-Card Operational KPI Summary Strip */}
+      {(() => {
+        const awaitingVerifyCount = deliveries.filter(
+          (d) => d.deliveryStatus === 'AWAITING_VERIFICATION'
+        ).length;
+        const verifiedBatchesCount = batches.filter((b) => b.status === 'VERIFIED').length;
+        const inputSum = batches.reduce((acc, b) => acc + Number(b.totalInputWeightKg || 0), 0);
+        const recoveredSum = batches.reduce(
+          (acc, b) => acc + Number(b.recoveredWeightKg || 0),
+          0
+        );
+        const avgRecoveryPct =
+          inputSum > 0 ? `${((recoveredSum / inputSum) * 100).toFixed(1)}%` : '—';
+
+        return (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('deliveries')}
+              className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
+                activeTab === 'deliveries'
+                  ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
+                  : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
+              }`}
+            >
+              <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                Incoming Deliveries
+              </p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {deliveryPagination.totalItems || deliveries.length}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                {awaitingVerifyCount} awaiting verification
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('batches')}
+              className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
+                activeTab === 'batches'
+                  ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
+                  : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
+              }`}
+            >
+              <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                Recycling Batches
+              </p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {pagination.totalItems || batches.length}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                {verifiedBatchesCount} verified in view
+              </p>
+            </button>
+
+            <div className="px-4 py-3 rounded-xl border bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]">
+              <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                Avg Recovery Yield
+              </p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
+                {avgRecoveryPct}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                {recoveredSum.toFixed(1)} kg / {inputSum.toFixed(1)} kg
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('recovery')}
+              className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
+                activeTab === 'recovery'
+                  ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
+                  : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
+              }`}
+            >
+              <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                Authorized Reprocessing
+              </p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {unusedRecoveryCount}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                Pending replacement batch
+              </p>
+            </button>
+          </div>
+        );
+      })()}
 
       {feedback && (
         <StatusNotice
@@ -1471,10 +1602,7 @@ export default function RecyclerDashboard() {
               {draftAiError && <StatusNotice variant="error" message={draftAiError} />}
               {draftAiAnalysis && (
                 <div className="pt-2">
-                  <RecyclingAgentReportCard
-                    structured={draftAiAnalysis.structured}
-                    verification={draftAiAnalysis.verification}
-                  />
+                  <RecyclingAgentReportCard report={draftAiAnalysis} />
                 </div>
               )}
             </form>
@@ -1484,42 +1612,14 @@ export default function RecyclerDashboard() {
 
       {/* TAB 4: FACILITY PROFILE & LOCATION */}
       {activeTab === 'profile' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <Card className="lg:col-span-5 space-y-4">
-            <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-              Recycler Facility Account
-            </h2>
-            <dl className="grid grid-cols-1 gap-3 pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] text-sm">
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">
-                  Contact Name
-                </dt>
-                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                  {user?.fullName}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Email</dt>
-                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                  {user?.email}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Role</dt>
-                <dd className="mt-0.5 font-mono text-xs font-semibold text-[#087F8C] dark:text-[#54D6BE]">
-                  {user?.role}
-                </dd>
-              </div>
-            </dl>
-          </Card>
-
-          <Card className="lg:col-span-7 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <Card padding="p-5" className="lg:col-span-7 space-y-4">
             <div>
-              <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                Recycling Centre Address &amp; Routing Coordinates
+              <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                Editable Facility &amp; Contact Profile
               </h2>
-              <p className="mt-1 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                Collection partners are routed to your facility automatically after collecting e-waste.
+              <p className="mt-0.5 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+                Keep your recycling centre name, street address, city/service area, contact details, and optional real GPS coordinates up to date for collection partner routing.
               </p>
             </div>
 
@@ -1528,7 +1628,29 @@ export default function RecyclerDashboard() {
             {facilityLoading ? (
               <LoadingState label="Loading facility details..." />
             ) : (
-              <form onSubmit={handleSaveFacilityProfile} noValidate className="space-y-4">
+              <form onSubmit={handleSaveFacilityProfile} noValidate className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <InputField
+                    id="facility-contact-name"
+                    label="Contact Full Name"
+                    placeholder="Authorized facility manager"
+                    value={facilityForm.fullName}
+                    onChange={(val) =>
+                      setFacilityForm((prev) => ({ ...prev, fullName: val }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="facility-contact-phone"
+                    label="Contact Phone"
+                    placeholder="e.g., +91 98765 43210"
+                    value={facilityForm.phone}
+                    onChange={(val) =>
+                      setFacilityForm((prev) => ({ ...prev, phone: val }))
+                    }
+                  />
+                </div>
+
                 <InputField
                   id="facility-name"
                   label="Facility Name"
@@ -1539,29 +1661,57 @@ export default function RecyclerDashboard() {
                   }
                   required
                 />
+
                 <InputField
                   id="facility-address"
                   label="Facility Street Address"
-                  placeholder="Plot 42, Industrial Area Phase 2"
+                  placeholder="Enter your actual plot / industrial area street address"
                   value={facilityForm.facilityAddress}
                   onChange={(val) =>
                     setFacilityForm((prev) => ({ ...prev, facilityAddress: val }))
                   }
                 />
-                <InputField
-                  id="facility-area"
-                  label="Service Area / Zone (Optional)"
-                  placeholder="e.g., Noida / NCR"
-                  value={facilityForm.serviceArea}
-                  onChange={(val) =>
-                    setFacilityForm((prev) => ({ ...prev, serviceArea: val }))
-                  }
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                <div className="space-y-1.5">
+                  <InputField
+                    id="facility-area"
+                    label="City / Service Area"
+                    placeholder="e.g., Jalandhar, Punjab, India"
+                    value={facilityForm.serviceArea}
+                    onChange={(val) =>
+                      setFacilityForm((prev) => ({ ...prev, serviceArea: val }))
+                    }
+                  />
+                  {!facilityForm.serviceArea.trim() && defaultLocations.defaultRecyclerCity && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F1F8F7] dark:bg-[#1B3037] border border-[#087F8C]/25 text-[11px]">
+                      <span className="text-[#123F46] dark:text-[#EAF3F3]">
+                        <span className="font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                          Suggested city (editable):
+                        </span>{' '}
+                        {defaultLocations.defaultRecyclerCity} — never invents street address or GPS
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFacilityForm((prev) => ({
+                            ...prev,
+                            serviceArea: defaultLocations.defaultRecyclerCity,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-[#087F8C] dark:text-[#54D6BE] hover:underline cursor-pointer shrink-0"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        Use City Suggestion
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <InputField
                     id="facility-lat"
-                    label="Latitude (Optional)"
-                    placeholder="e.g., 28.570633"
+                    label="Latitude (Optional — Real GPS)"
+                    placeholder="e.g., 31.326015"
                     value={facilityForm.latitude}
                     onChange={(val) =>
                       setFacilityForm((prev) => ({ ...prev, latitude: val }))
@@ -1569,36 +1719,95 @@ export default function RecyclerDashboard() {
                   />
                   <InputField
                     id="facility-lng"
-                    label="Longitude (Optional)"
-                    placeholder="e.g., 77.327215"
+                    label="Longitude (Optional — Real GPS)"
+                    placeholder="e.g., 75.576183"
                     value={facilityForm.longitude}
                     onChange={(val) =>
                       setFacilityForm((prev) => ({ ...prev, longitude: val }))
                     }
                   />
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleCaptureFacilityGps}
-                    disabled={locatingFacility}
-                  >
-                    {locatingFacility ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <MapPin className="w-3.5 h-3.5" />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleCaptureFacilityGps}
+                      disabled={locatingFacility}
+                    >
+                      {locatingFacility ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <MapPin className="w-3.5 h-3.5" />
+                      )}
+                      <span>Use Browser GPS</span>
+                    </Button>
+                    {(facilityForm.latitude || facilityForm.longitude) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setFacilityForm((prev) => ({
+                            ...prev,
+                            latitude: '',
+                            longitude: '',
+                          }))
+                        }
+                      >
+                        Clear GPS
+                      </Button>
                     )}
-                    <span>Use Browser GPS</span>
-                  </Button>
+                  </div>
                   <Button type="submit" variant="primary" size="sm" disabled={savingFacility}>
                     {savingFacility && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Save Facility Details</span>
+                    <span>Save Facility Profile</span>
                   </Button>
                 </div>
               </form>
             )}
+          </Card>
+
+          <Card padding="p-5" className="lg:col-span-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE]" />
+              <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                Account Identity &amp; Compliance Boundaries
+              </h2>
+            </div>
+            <dl className="grid grid-cols-1 gap-3 pt-3 border-t border-[#E2EAE9] dark:border-[#30464C] text-xs">
+              <div>
+                <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Registered Email</dt>
+                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                  {user?.email}
+                </dd>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Role</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                    {user?.role || 'RECYCLER'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Account Status</dt>
+                  <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                    Active Facility
+                  </dd>
+                </div>
+              </div>
+              <div>
+                <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">User ID</dt>
+                <dd className="mt-0.5 font-mono text-[11px] text-[#25343A]/75 dark:text-[#A9BEC0] break-all">
+                  {user?.id}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0] pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
+              Role, email, and EPR ledger permissions are governed by backend RBAC. Recyclers independently verify delivery receipts and submit batch yields; EPR credit issuance and batch verification remain Admin-only.
+            </p>
           </Card>
         </div>
       )}
@@ -2019,10 +2228,7 @@ export default function RecyclerDashboard() {
               </div>
               {detailAiError && <StatusNotice variant="error" message={detailAiError} />}
               {detailAiAnalysis && (
-                <RecyclingAgentReportCard
-                  structured={detailAiAnalysis.structured}
-                  verification={detailAiAnalysis.verification}
-                />
+                <RecyclingAgentReportCard report={detailAiAnalysis} />
               )}
             </div>
           </div>

@@ -9,6 +9,7 @@ import recyclingRoutes from './routes/recyclingRoutes.js';
 import eprRoutes from './routes/eprRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
+import settingsRoutes from './routes/settingsRoutes.js';
 import bootstrapRoutes from './routes/bootstrapRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
@@ -84,8 +85,9 @@ export function mountBackendApi(app) {
   // Phase 1 AI Foundation: Multi-Agent Orchestrator & Advisory Assistant routes
   app.use('/api/v1/ai', aiRoutes);
 
-  // Reference lookup routes (active e-waste categories)
+  // Reference lookup routes (active e-waste categories & configurable default locations)
   app.use('/api/v1/categories', categoryRoutes);
+  app.use('/api/v1/settings', settingsRoutes);
 
   // Secret-gated one-time initial administrator bootstrap (permanently disabled once an ADMIN exists)
   app.use('/api/v1/system/bootstrap-admin', bootstrapRoutes);

@@ -67,8 +67,16 @@ export async function recordLogisticsEvent(
   return result.rows[0] || null;
 }
 
+export const DEFAULT_LOCATION_SUGGESTIONS = Object.freeze({
+  defaultCitizenPickupLocation:
+    'Lovely Professional University (LPU), Phagwara, Punjab, India',
+  defaultPartnerServiceArea:
+    'Lovely Professional University (LPU), Phagwara, Punjab, India',
+  defaultRecyclerCity: 'Jalandhar, Punjab, India',
+});
+
 /**
- * Reads dispatch operational settings (falling back cleanly to env defaults).
+ * Reads dispatch operational settings (falling back cleanly to env & default location suggestions).
  */
 export async function getDispatchSettings(executor = null) {
   const run = executor?.query ? executor.query.bind(executor) : query;
@@ -95,6 +103,18 @@ export async function getDispatchSettings(executor = null) {
         journeyStartDelayMinutes: Number(r.journey_start_delay_minutes ?? 30),
         pickupTransitDelayMinutes: Number(r.pickup_transit_delay_minutes ?? 60),
         deliveryTransitDelayMinutes: Number(r.delivery_transit_delay_minutes ?? 90),
+        defaultCitizenPickupLocation:
+          (typeof r.default_citizen_pickup_location === 'string' &&
+            r.default_citizen_pickup_location.trim()) ||
+          DEFAULT_LOCATION_SUGGESTIONS.defaultCitizenPickupLocation,
+        defaultPartnerServiceArea:
+          (typeof r.default_partner_service_area === 'string' &&
+            r.default_partner_service_area.trim()) ||
+          DEFAULT_LOCATION_SUGGESTIONS.defaultPartnerServiceArea,
+        defaultRecyclerCity:
+          (typeof r.default_recycler_city === 'string' &&
+            r.default_recycler_city.trim()) ||
+          DEFAULT_LOCATION_SUGGESTIONS.defaultRecyclerCity,
       };
     }
   } catch {
@@ -109,6 +129,7 @@ export async function getDispatchSettings(executor = null) {
     journeyStartDelayMinutes: 30,
     pickupTransitDelayMinutes: 60,
     deliveryTransitDelayMinutes: 90,
+    ...DEFAULT_LOCATION_SUGGESTIONS,
   };
 }
 

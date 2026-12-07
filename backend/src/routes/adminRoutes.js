@@ -8,6 +8,7 @@ import {
   getLogisticsOverview,
   getLogisticsPartners,
   patchLogisticsAutomation,
+  patchDefaultLocations,
   resolvePickupLogisticsException,
   scanActiveLogisticsJourneys,
   getCollections,
@@ -38,6 +39,7 @@ const requireAdmin = [authenticateToken, authorizeRoles(ROLES.ADMIN)];
 router.get('/logistics/overview', ...requireAdmin, getLogisticsOverview);
 router.get('/logistics/partners', ...requireAdmin, getLogisticsPartners);
 router.patch('/logistics/automation', ...requireAdmin, patchLogisticsAutomation);
+router.patch('/settings/default-locations', ...requireAdmin, patchDefaultLocations);
 router.post('/logistics/scan-journeys', ...requireAdmin, scanActiveLogisticsJourneys);
 router.post('/dispatch/process-timeouts', ...requireAdmin, processDispatchTimeouts);
 

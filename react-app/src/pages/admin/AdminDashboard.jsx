@@ -5,7 +5,6 @@ import {
   ClipboardList,
   Scale,
   Recycle,
-  FileCheck2,
   Users,
   RefreshCw,
   Eye,
@@ -24,6 +23,7 @@ import {
   FlaskConical,
   Sparkles,
   Settings2,
+  MapPin,
 } from 'lucide-react';
 import WorkspaceShell from '../../components/layout/WorkspaceShell';
 import Card from '../../components/ui/Card';
@@ -62,6 +62,7 @@ import {
   retryAdminPickupDispatch,
   processAdminDispatchTimeouts,
   updateAdminLogisticsAutomation,
+  updateAdminDefaultLocations,
   scanAdminActiveJourneys,
   resolveAdminPickupException,
   listAdminPickups,
@@ -79,10 +80,7 @@ import {
   listAdminUsers,
   changeAdminUserRole,
   changeAdminUserStatus,
-  listEprLedgerEntries,
-  getEprLedgerEntryById,
   issueEprCredits,
-  adjustEprLedgerEntry,
 } from '../../services/adminService';
 import {
   getInitialBatchReviewState,
@@ -95,7 +93,6 @@ const NAV_ITEMS = [
   { id: 'pickups', label: 'Pickup Assignment', icon: ClipboardList },
   { id: 'collections', label: 'Collections Review', icon: Scale },
   { id: 'batches', label: 'Recycling Review', icon: Recycle },
-  { id: 'epr', label: 'EPR Ledger', icon: FileCheck2 },
   { id: 'users', label: 'Users & Roles', icon: Users },
   { id: 'ai-assistant', label: 'AI Assistant', icon: Bot },
 ];
@@ -225,13 +222,7 @@ export default function AdminDashboard() {
     error: null,
   });
 
-  // 5. EPR Ledger (Stage 6 Admin API)
-  const [eprEntries, setEprEntries] = useState([]);
-  const [eprPagination, setEprPagination] = useState({ page: 1, totalPages: 0, totalItems: 0 });
-  const [eprPage, setEprPage] = useState(1);
-  const [eprType, setEprType] = useState('');
-  const [eprLoading, setEprLoading] = useState(false);
-  const [eprDetail, setEprDetail] = useState({ open: false, loading: false, data: null, error: null });
+  // 5. EPR Credit Issuance (Stage 6 Admin API — triggered from verified Recycling Batches)
   const [issueEprBatch, setIssueEprBatch] = useState(null);
   const [eprForm, setEprForm] = useState({
     creditAmount: '',
@@ -242,16 +233,6 @@ export default function AdminDashboard() {
   });
   const [eprFormError, setEprFormError] = useState(null);
   const [issuingEpr, setIssuingEpr] = useState(false);
-
-  const [adjustTarget, setAdjustTarget] = useState(null);
-  const [adjustForm, setAdjustForm] = useState({
-    entryType: 'ADJUSTMENT',
-    creditAmount: '',
-    conversionBasis: '',
-    reason: '',
-  });
-  const [adjustError, setAdjustError] = useState(null);
-  const [adjusting, setAdjusting] = useState(false);
 
   // 6. Users & Role/Status Management
   const [users, setUsers] = useState([]);
@@ -423,31 +404,6 @@ export default function AdminDashboard() {
     [recoveryAuthPage, recoveryAuthStatusFilter]
   );
 
-  const loadEprLedger = useCallback(
-    async ({ signal } = {}) => {
-      setEprLoading(true);
-      try {
-        const res = await listEprLedgerEntries(
-          { page: eprPage, limit: 10, entryType: eprType },
-          { signal }
-        );
-        setEprEntries(res?.entries || []);
-        if (res?.pagination) setEprPagination(res.pagination);
-      } catch (err) {
-        if (err?.name !== 'AbortError') {
-          setFeedback({
-            variant: 'error',
-            title: 'Failed to Load EPR Ledger',
-            message: formatApiErrorMessage(err),
-          });
-        }
-      } finally {
-        setEprLoading(false);
-      }
-    },
-    [eprPage, eprType]
-  );
-
   const loadUsers = useCallback(
     async ({ signal } = {}) => {
       setUsersLoading(true);
@@ -492,7 +448,6 @@ export default function AdminDashboard() {
       loadBatches({ signal: controller.signal });
       loadRecoveryAuthorizations({ signal: controller.signal });
     }
-    if (activeTab === 'epr') loadEprLedger({ signal: controller.signal });
     if (activeTab === 'users') loadUsers({ signal: controller.signal });
     return () => controller.abort();
   }, [
@@ -504,7 +459,6 @@ export default function AdminDashboard() {
     loadCollections,
     loadBatches,
     loadRecoveryAuthorizations,
-    loadEprLedger,
     loadUsers,
   ]);
 
@@ -520,7 +474,6 @@ export default function AdminDashboard() {
       loadBatches();
       loadRecoveryAuthorizations();
     }
-    if (activeTab === 'epr') loadEprLedger();
     if (activeTab === 'users') loadUsers();
   };
 
@@ -824,42 +777,10 @@ export default function AdminDashboard() {
         auditNotes: '',
       });
       await loadBatches();
-      if (activeTab === 'epr') await loadEprLedger();
     } catch (err) {
       setEprFormError(formatApiErrorMessage(err, 'Failed to issue EPR credits.'));
     } finally {
       setIssuingEpr(false);
-    }
-  };
-
-  const handleAdjustEprSubmit = async (e) => {
-    e.preventDefault();
-    if (!adjustTarget) return;
-    setAdjustError(null);
-    if (!adjustForm.reason || adjustForm.reason.trim().length < 5) {
-      setAdjustError('Audit reason must be at least 5 characters.');
-      return;
-    }
-    if (adjustForm.entryType === 'ADJUSTMENT' && (!adjustForm.creditAmount || Number(adjustForm.creditAmount) === 0)) {
-      setAdjustError('Provide a non-zero creditAmount for ADJUSTMENT entries.');
-      return;
-    }
-    setAdjusting(true);
-    setFeedback(null);
-    try {
-      const res = await adjustEprLedgerEntry(adjustTarget.id, adjustForm);
-      setFeedback({
-        variant: 'success',
-        title: `EPR ${adjustForm.entryType} Recorded`,
-        message: res?.message || 'Linked audit entry appended.',
-      });
-      setAdjustTarget(null);
-      setAdjustForm({ entryType: 'ADJUSTMENT', creditAmount: '', conversionBasis: '', reason: '' });
-      await loadEprLedger();
-    } catch (err) {
-      setAdjustError(formatApiErrorMessage(err, 'Failed to record ledger adjustment.'));
-    } finally {
-      setAdjusting(false);
     }
   };
 
@@ -928,8 +849,7 @@ export default function AdminDashboard() {
 
   const [togglingAutomation, setTogglingAutomation] = useState(false);
   const [scanningJourneys, setScanningJourneys] = useState(false);
-  const [showLogisticsSimulation, setShowLogisticsSimulation] = useState(false);
-  const [showGovernanceSettings, setShowGovernanceSettings] = useState(false);
+  const [logisticsSubTab, setLogisticsSubTab] = useState('journeys');
   const [governanceForm, setGovernanceForm] = useState({
     defaultServiceRadiusKm: '25',
     maxActiveJobsPerPartner: '5',
@@ -940,6 +860,14 @@ export default function AdminDashboard() {
     staleLocationThresholdMinutes: '15',
   });
   const [savingGovernance, setSavingGovernance] = useState(false);
+  const [defaultLocationsForm, setDefaultLocationsForm] = useState({
+    defaultCitizenPickupLocation:
+      'Lovely Professional University (LPU), Phagwara, Punjab, India',
+    defaultPartnerServiceArea:
+      'Lovely Professional University (LPU), Phagwara, Punjab, India',
+    defaultRecyclerCity: 'Jalandhar, Punjab, India',
+  });
+  const [savingDefaultLocations, setSavingDefaultLocations] = useState(false);
   const [resolveExceptionTarget, setResolveExceptionTarget] = useState(null);
   const [resolveExceptionNotes, setResolveExceptionNotes] = useState('');
   const [resolvingException, setResolvingException] = useState(false);
@@ -968,6 +896,15 @@ export default function AdminDashboard() {
         pickupTransitDelayMinutes: String(ds.pickupTransitDelayMinutes ?? 90),
         deliveryTransitDelayMinutes: String(ds.deliveryTransitDelayMinutes ?? 120),
         staleLocationThresholdMinutes: String(ds.staleLocationThresholdMinutes ?? 15),
+      });
+      setDefaultLocationsForm({
+        defaultCitizenPickupLocation:
+          ds.defaultCitizenPickupLocation ||
+          'Lovely Professional University (LPU), Phagwara, Punjab, India',
+        defaultPartnerServiceArea:
+          ds.defaultPartnerServiceArea ||
+          'Lovely Professional University (LPU), Phagwara, Punjab, India',
+        defaultRecyclerCity: ds.defaultRecyclerCity || 'Jalandhar, Punjab, India',
       });
     }
   }, [logisticsOverview]);
@@ -1004,6 +941,36 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleSaveDefaultLocations = async (e) => {
+    e.preventDefault();
+    if (savingDefaultLocations) return;
+    setSavingDefaultLocations(true);
+    setFeedback(null);
+    try {
+      const res = await updateAdminDefaultLocations({
+        defaultCitizenPickupLocation: defaultLocationsForm.defaultCitizenPickupLocation.trim(),
+        defaultPartnerServiceArea: defaultLocationsForm.defaultPartnerServiceArea.trim(),
+        defaultRecyclerCity: defaultLocationsForm.defaultRecyclerCity.trim(),
+      });
+      setFeedback({
+        variant: 'success',
+        title: 'Default Demonstration Locations Updated',
+        message:
+          res?.message ||
+          'Editable suggestion defaults saved. Existing saved user profiles and historical pickup records are unaffected.',
+      });
+      await loadLogisticsMonitor();
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        title: 'Default Locations Update Failed',
+        message: formatApiErrorMessage(err, 'Unable to save default demonstration locations.'),
+      });
+    } finally {
+      setSavingDefaultLocations(false);
+    }
+  };
+
   const handleRunCollectionVerificationAi = async (record) => {
     if (!record?.id) return;
     setCollectionAiError(null);
@@ -1013,9 +980,11 @@ export default function AdminDashboard() {
         collectionRecordId: record.id,
         pickupId: record.pickup?.id,
         requestCode: record.pickup?.requestCode,
-        question: `Audit collection record ${record.id} (${record.pickup?.requestCode || ''}) for weight variance, photo proof presence, device items, and duplicate collection risks.`,
+        prompt: `Audit collection record ${record.id} (${record.pickup?.requestCode || ''}) for weight variance, photo proof presence, device items, and duplicate collection risks.`,
       });
-      setCollectionAiReport(res?.data || null);
+      setCollectionAiReport(
+        res?.verificationReport || res?.response?.verificationReport || null
+      );
     } catch (err) {
       setCollectionAiError(formatApiErrorMessage(err, 'Unable to run Verification Agent analysis.'));
     } finally {
@@ -1031,9 +1000,11 @@ export default function AdminDashboard() {
       const res = await analyzeRecyclingWithAi({
         batchId: batch.id,
         batchCode: batch.batchCode,
-        question: `Analyze mass balance, recovery ratio, residue ratio, and verification readiness for batch ${batch.batchCode}.`,
+        prompt: `Analyze mass balance, recovery ratio, residue ratio, and verification readiness for batch ${batch.batchCode}.`,
       });
-      setBatchAiReport(res?.data || null);
+      setBatchAiReport(
+        res?.recyclingReport || res?.response?.recyclingReport || null
+      );
     } catch (err) {
       setBatchAiError(formatApiErrorMessage(err, 'Unable to run Recycling Agent analysis.'));
     } finally {
@@ -1049,16 +1020,18 @@ export default function AdminDashboard() {
       const res = await analyzeEprWithAi({
         batchId: batch.id,
         batchCode: batch.batchCode,
-        conversionFactorPerKg:
+        proposedConversionFactor:
           eprForm.creditAmount && batch.recoveredWeightKg > 0
             ? Number((Number(eprForm.creditAmount) / Number(batch.recoveredWeightKg)).toFixed(4))
             : 1.0,
-        conversionBasis:
+        proposedConversionBasis:
           eprForm.conversionBasis ||
           'Configurable Administrator Preview (1.0 credit per verified recovered kg)',
-        question: `Audit EPR credit issuance eligibility, verified weight basis, and double-issuance protection for batch ${batch.batchCode}.`,
+        prompt: `Audit EPR credit issuance eligibility, verified weight basis, and double-issuance protection for batch ${batch.batchCode}.`,
       });
-      setEprAiReport(res?.data || null);
+      setEprAiReport(
+        res?.eprComplianceReport || res?.response?.eprComplianceReport || null
+      );
     } catch (err) {
       setEprAiError(formatApiErrorMessage(err, 'Unable to run EPR Compliance Agent analysis.'));
     } finally {
@@ -1166,11 +1139,11 @@ export default function AdminDashboard() {
       }
     >
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
-          EcoTrack Administration &amp; Verification
+        <h1 className="text-xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
+          EcoTrack Administration &amp; Governance
         </h1>
-        <p className="mt-1 text-sm text-[#25343A]/75 dark:text-[#A9BEC0]">
-          Monitor live PostgreSQL totals, dispatch collection partners, verify weights and batches, audit EPR credits, and manage user roles.
+        <p className="mt-0.5 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+          Live PostgreSQL telemetry, autonomous dispatch governance, collection &amp; batch verification, EPR ledger issuance, and RBAC administration.
         </p>
       </div>
 
@@ -1190,87 +1163,104 @@ export default function AdminDashboard() {
           {statsLoading ? (
             <LoadingState label="Aggregating live PostgreSQL metrics..." />
           ) : stats ? (
-            <div className="space-y-6">
-              {/* Top 5 KPI Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Total Users</p>
-                  <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+            <div className="space-y-4">
+              {/* Compact Executive 5-Card KPI Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <Card padding="p-4">
+                  <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Total Users
+                  </p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {stats.users.total}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                  <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                     {stats.users.active} active · {stats.users.inactive} inactive
                   </p>
                 </Card>
 
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Pickup Requests</p>
-                  <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                <Card padding="p-4">
+                  <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Pickup Requests
+                  </p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {stats.pickupRequests.total}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                  <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                     {stats.pickupRequests.pending} pending · {stats.pickupRequests.assigned} assigned
                   </p>
                 </Card>
 
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Collections Review</p>
-                  <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                <Card padding="p-4">
+                  <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Collections Review
+                  </p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {stats.collectionRecords.pendingVerification}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                  <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                     {stats.collectionRecords.verified} verified · {stats.collectionRecords.rejected} rejected
                   </p>
                 </Card>
 
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Recycling Batches</p>
-                  <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                <Card padding="p-4">
+                  <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Recycling Batches
+                  </p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {stats.recycling.totalBatches}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                  <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                     {stats.recycling.completed} awaiting verify · {stats.recycling.verified} verified
                   </p>
                 </Card>
 
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Net EPR Balance</p>
-                  <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
+                <Card padding="p-4">
+                  <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Net EPR Balance
+                  </p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
                     {Number(stats.epr.netCreditBalance).toFixed(2)}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                  <p className="mt-0.5 text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                     Issued {stats.epr.totalCreditsIssued} · Rev {stats.epr.totalReversals}
                   </p>
                 </Card>
               </div>
 
-              {/* Detailed Breakdown Cards */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <Card className="space-y-3">
-                  <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                    Operational Pipeline Breakdown
-                  </h2>
-                  <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
-                    <div>Citizens: <strong className="font-mono">{stats.users.citizens}</strong></div>
-                    <div>Collection Partners: <strong className="font-mono">{stats.users.collectionPartners}</strong></div>
-                    <div>Recyclers: <strong className="font-mono">{stats.users.recyclers}</strong></div>
-                    <div>Administrators: <strong className="font-mono">{stats.users.admins}</strong></div>
-                    <div>Pickups Collected: <strong className="font-mono">{stats.pickupRequests.collected}</strong></div>
-                    <div>Pickups Recycled: <strong className="font-mono">{stats.pickupRequests.recycled}</strong></div>
-                    <div>Pickups Cancelled: <strong className="font-mono">{stats.pickupRequests.cancelled}</strong></div>
-                    <div>Batches In Progress: <strong className="font-mono">{stats.recycling.inProgress}</strong></div>
+              {/* Compact 2-Column Operational Breakdown */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <Card padding="p-4" className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                      Operational Pipeline Breakdown
+                    </h2>
+                    <Button variant="ghost" size="sm" onClick={() => setActiveTab('logistics')}>
+                      Open Logistics Monitor
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs pt-2.5 border-t border-[#E2EAE9] dark:border-[#30464C]">
+                    <div>Citizens: <strong className="font-mono tabular-nums">{stats.users.citizens}</strong></div>
+                    <div>Collection Partners: <strong className="font-mono tabular-nums">{stats.users.collectionPartners}</strong></div>
+                    <div>Recyclers: <strong className="font-mono tabular-nums">{stats.users.recyclers}</strong></div>
+                    <div>Administrators: <strong className="font-mono tabular-nums">{stats.users.admins}</strong></div>
+                    <div>Pickups Collected: <strong className="font-mono tabular-nums">{stats.pickupRequests.collected}</strong></div>
+                    <div>Pickups Recycled: <strong className="font-mono tabular-nums">{stats.pickupRequests.recycled}</strong></div>
+                    <div>Pickups Cancelled: <strong className="font-mono tabular-nums">{stats.pickupRequests.cancelled}</strong></div>
+                    <div>Batches In Progress: <strong className="font-mono tabular-nums">{stats.recycling.inProgress}</strong></div>
                   </div>
                 </Card>
 
-                <Card className="space-y-3">
-                  <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                    EPR Ledger Accounting Summary
-                  </h2>
-                  <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
-                    <div>Credits Issued: <strong className="font-mono">{stats.epr.totalCreditsIssued}</strong> ({stats.epr.creditIssuedCount} entries)</div>
-                    <div>Adjustments: <strong className="font-mono">{stats.epr.totalAdjustments}</strong> ({stats.epr.adjustmentCount} entries)</div>
-                    <div>Reversals: <strong className="font-mono">{stats.epr.totalReversals}</strong> ({stats.epr.reversalCount} entries)</div>
-                    <div>Net Credit Balance: <strong className="font-mono text-[#087F8C] dark:text-[#54D6BE]">{stats.epr.netCreditBalance}</strong></div>
+                <Card padding="p-4" className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                      EPR Ledger Accounting Summary
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs pt-2.5 border-t border-[#E2EAE9] dark:border-[#30464C]">
+                    <div>Credits Issued: <strong className="font-mono tabular-nums">{stats.epr.totalCreditsIssued}</strong> ({stats.epr.creditIssuedCount})</div>
+                    <div>Adjustments: <strong className="font-mono tabular-nums">{stats.epr.totalAdjustments}</strong> ({stats.epr.adjustmentCount})</div>
+                    <div>Reversals: <strong className="font-mono tabular-nums">{stats.epr.totalReversals}</strong> ({stats.epr.reversalCount})</div>
+                    <div>Net Credit Balance: <strong className="font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">{stats.epr.netCreditBalance}</strong></div>
                   </div>
                 </Card>
               </div>
@@ -1283,40 +1273,38 @@ export default function AdminDashboard() {
 
       {/* TAB 1B: STAGE 9 & LIVE LOGISTICS MONITOR */}
       {activeTab === 'logistics' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {logisticsError && <StatusNotice variant="error" message={logisticsError} />}
 
           {logisticsLoading ? (
             <LoadingState label="Loading live dispatch & delivery monitoring..." />
           ) : logisticsOverview ? (
             <>
-              {/* Autonomous Journey Monitor & Dispatch Automation Control Bar */}
-              <Card padding="p-4" className="border-[#087F8C]/35 bg-[#F5F9F8] dark:bg-[#172226]">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                        Autonomous Dispatch &amp; Live Journey Monitor
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                          logisticsOverview.dispatchSettings?.automationPaused
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                        }`}
-                      >
-                        {logisticsOverview.dispatchSettings?.automationPaused
-                          ? 'AUTOMATION PAUSED'
-                          : 'AUTOMATION ACTIVE'}
-                      </span>
-                      <span className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
-                        Stale GPS threshold:{' '}
-                        {logisticsOverview.dispatchSettings?.staleLocationThresholdMinutes ?? 15}m
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                      Monitor real-time citizen-to-recycler journeys, scan for SLA delays or stale partner GPS, pause/resume automatic dispatch, or resolve journey exceptions.
-                    </p>
+              {/* Compact Autonomous Dispatch & Live Journey Action Bar */}
+              <Card padding="px-4 py-3" className="border-[#087F8C]/30 bg-[#F5F9F8] dark:bg-[#172226]">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                    <span className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                      Autonomous Dispatch:
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        logisticsOverview.dispatchSettings?.automationPaused
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {logisticsOverview.dispatchSettings?.automationPaused ? 'Paused' : 'Active'}
+                    </span>
+                    <span className="text-[#25343A]/35 dark:text-[#A9BEC0]/40">·</span>
+                    <span className="font-mono text-[11px] text-[#25343A]/75 dark:text-[#A9BEC0]">
+                      Stale GPS {logisticsOverview.dispatchSettings?.staleLocationThresholdMinutes ?? 15}m
+                    </span>
+                    <span className="text-[#25343A]/35 dark:text-[#A9BEC0]/40">·</span>
+                    <span className="font-mono text-[11px] text-[#25343A]/75 dark:text-[#A9BEC0]">
+                      Fleet {logisticsOverview.partners.available} avail /{' '}
+                      {logisticsOverview.partners.locationSharingEnabled ?? 0} GPS live
+                    </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1331,7 +1319,7 @@ export default function AdminDashboard() {
                       ) : (
                         <Radio className="w-3.5 h-3.5" />
                       )}
-                      <span>Run Autonomous Journey Scan</span>
+                      <span>Scan Active Journeys</span>
                     </Button>
 
                     <Button
@@ -1367,134 +1355,18 @@ export default function AdminDashboard() {
                       )}
                       <span>Process Expired Offers</span>
                     </Button>
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setShowGovernanceSettings((s) => !s)}
-                    >
-                      <Settings2 className="w-3.5 h-3.5" />
-                      <span>
-                        {showGovernanceSettings ? 'Hide SLA Settings' : 'Governance & SLA'}
-                      </span>
-                    </Button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowLogisticsSimulation((s) => !s)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-amber-400/80 dark:border-amber-600/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 hover:bg-amber-100/80 transition-colors cursor-pointer"
-                    >
-                      <FlaskConical className="w-3.5 h-3.5" />
-                      <span>
-                        {showLogisticsSimulation
-                          ? 'Hide Academic Demo'
-                          : 'Academic Simulation Demo'}
-                      </span>
-                    </button>
                   </div>
                 </div>
               </Card>
 
-              {showGovernanceSettings && (
-                <Card className="space-y-4 border-[#087F8C]/35">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                      Autonomous Dispatch &amp; Live Logistics SLA Governance Thresholds
-                    </h3>
-                    <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0] mt-0.5">
-                      Configure PostgreSQL-persisted radius, capacity, acceptance timeout, journey SLA thresholds, and GPS staleness rules used by the Dispatch Agent and Live Logistics Agent.
-                    </p>
-                  </div>
-                  <form onSubmit={handleSaveGovernanceSettings} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <InputField
-                        id="gov-radius"
-                        label="Default Service Radius (km)"
-                        type="number"
-                        value={governanceForm.defaultServiceRadiusKm}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, defaultServiceRadiusKm: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-max-jobs"
-                        label="Max Active Jobs / Partner"
-                        type="number"
-                        value={governanceForm.maxActiveJobsPerPartner}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, maxActiveJobsPerPartner: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-accept-timeout"
-                        label="Offer Acceptance Timeout (min)"
-                        type="number"
-                        value={governanceForm.acceptanceTimeoutMinutes}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, acceptanceTimeoutMinutes: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-stale-gps"
-                        label="Stale GPS Threshold (min)"
-                        type="number"
-                        value={governanceForm.staleLocationThresholdMinutes}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, staleLocationThresholdMinutes: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-start-delay"
-                        label="Journey Start SLA (min)"
-                        type="number"
-                        value={governanceForm.journeyStartDelayMinutes}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, journeyStartDelayMinutes: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-pickup-delay"
-                        label="Pickup Transit SLA (min)"
-                        type="number"
-                        value={governanceForm.pickupTransitDelayMinutes}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, pickupTransitDelayMinutes: val }))
-                        }
-                      />
-                      <InputField
-                        id="gov-delivery-delay"
-                        label="Delivery Transit SLA (min)"
-                        type="number"
-                        value={governanceForm.deliveryTransitDelayMinutes}
-                        onChange={(val) =>
-                          setGovernanceForm((p) => ({ ...p, deliveryTransitDelayMinutes: val }))
-                        }
-                      />
-                    </div>
-                    <div className="flex justify-end">
-                      <Button type="submit" variant="primary" size="sm" disabled={savingGovernance}>
-                        {savingGovernance && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <span>Save Governance Thresholds</span>
-                      </Button>
-                    </div>
-                  </form>
-                </Card>
-              )}
-
-              {showLogisticsSimulation && <LogisticsSimulationPanel />}
-
               {logisticsOverview.overdueAssignments > 0 && (
-                <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <div className="px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold">
-                        {logisticsOverview.overdueAssignments} Overdue Partner Assignment(s) Detected
-                      </p>
-                      <p className="opacity-85 mt-0.5">
-                        Partner acceptance deadline elapsed without response. Run the timeout sweep to automatically reassign to the next eligible partner.
-                      </p>
-                    </div>
+                    <p>
+                      <strong>{logisticsOverview.overdueAssignments} overdue partner assignment(s)</strong>{' '}
+                      exceeded the acceptance window. Run timeout sweep to auto-reassign.
+                    </p>
                   </div>
                   <Button
                     variant="primary"
@@ -1502,312 +1374,494 @@ export default function AdminDashboard() {
                     onClick={handleProcessExpiredTimeouts}
                     disabled={processingTimeouts}
                   >
-                    {processingTimeouts ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Clock className="w-3.5 h-3.5" />
-                    )}
                     <span>Process Expired Offers</span>
                   </Button>
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-                <Card>
+              {/* Compact 6-Metric Logistics KPI Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <Card padding="p-3.5">
                   <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">Unassigned</p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {logisticsOverview.unassignedRequests}
                   </p>
                 </Card>
-                <Card>
-                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Reassignment Needed
-                  </p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-amber-700 dark:text-amber-300">
+                <Card padding="p-3.5">
+                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">Reassign Needed</p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
                     {logisticsOverview.reassignmentRequired}
                   </p>
                 </Card>
-                <Card>
-                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Pending Accept
-                  </p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                <Card padding="p-3.5">
+                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">Pending Accept</p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
                     {logisticsOverview.assignedPendingAcceptance}
                   </p>
                 </Card>
-                <Card>
-                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Active Pickup
-                  </p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-[#087F8C] dark:text-[#54D6BE]">
+                <Card padding="p-3.5">
+                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">Active Pickup</p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
                     {logisticsOverview.acceptedPickups + logisticsOverview.pickupsInProgress}
                   </p>
                 </Card>
-                <Card>
-                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Delivery In Progress
-                  </p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-[#087F8C] dark:text-[#54D6BE]">
+                <Card padding="p-3.5">
+                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">In Delivery</p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
                     {logisticsOverview.collectedPendingDelivery +
                       logisticsOverview.deliveriesInProgress}
                   </p>
                 </Card>
-                <Card>
-                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Stalled / Exceptions
-                  </p>
-                  <p className="mt-1.5 text-2xl font-bold font-mono text-red-700 dark:text-red-400">
+                <Card padding="p-3.5">
+                  <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">Exceptions</p>
+                  <p className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700 dark:text-red-400">
                     {logisticsOverview.interventionRequiredCount ?? 0}
                   </p>
                 </Card>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Verified Deliveries / Recycled
-                  </p>
-                  <p className="mt-1.5 text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
-                    {logisticsOverview.verifiedDeliveries} verified ·{' '}
-                    {logisticsOverview.recycledRequests} recycled
-                  </p>
-                </Card>
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Partner Fleet &amp; GPS Freshness
-                  </p>
-                  <p className="mt-1.5 text-xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
-                    {logisticsOverview.partners.available} avail ·{' '}
-                    {logisticsOverview.partners.locationSharingEnabled ?? 0} sharing GPS ·{' '}
-                    {logisticsOverview.partners.staleLocation ?? 0} stale
-                  </p>
-                </Card>
-                <Card>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Delivery Verification Records
-                  </p>
-                  <p className="mt-1.5 text-xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
-                    {logisticsOverview.deliveries.verified} verified ·{' '}
-                    {logisticsOverview.deliveries.rejected} rejected
-                  </p>
-                </Card>
+              {/* Clean Sub-Tab Navigation inside Logistics Monitor */}
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F8F7] dark:bg-[#101B20] border border-[#E2EAE9] dark:border-[#30464C] rounded-xl w-fit">
+                {[
+                  {
+                    id: 'journeys',
+                    label: `Live Journeys (${logisticsOverview.activeJourneys?.length ?? 0})`,
+                    icon: Radio,
+                  },
+                  {
+                    id: 'partners',
+                    label: `Partner Readiness (${logisticsPartners.length})`,
+                    icon: Truck,
+                  },
+                  {
+                    id: 'governance',
+                    label: 'Automation & Default Locations',
+                    icon: Settings2,
+                  },
+                  {
+                    id: 'simulation',
+                    label: 'Academic Simulation',
+                    icon: FlaskConical,
+                  },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const active = logisticsSubTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setLogisticsSubTab(tab.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] shadow-xs'
+                          : 'text-[#25343A]/75 dark:text-[#A9BEC0] hover:text-[#123F46] dark:hover:text-[#EAF3F3]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Active Journeys & Live Exception Monitor Table */}
-              <Card padding="p-0" className="overflow-hidden">
-                <div className="p-6 border-b border-[#E2EAE9] dark:border-[#30464C]">
-                  <h3 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                    Active Pickup &amp; Delivery Journeys (Live Logistics Agent Evaluation)
-                  </h3>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0] mt-0.5">
-                    Real-time milestone progression, partner GPS telemetry state, deterministic delay risk, and intervention controls.
-                  </p>
-                </div>
-                {Array.isArray(logisticsOverview.activeJourneys) &&
-                logisticsOverview.activeJourneys.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                          <th className="py-3.5 px-6">Request &amp; Status</th>
-                          <th className="py-3.5 px-6">Assigned Partner &amp; GPS</th>
-                          <th className="py-3.5 px-6">Milestone Progress</th>
-                          <th className="py-3.5 px-6">Risk &amp; Observed Condition</th>
-                          <th className="py-3.5 px-6 text-right">Intervention</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
-                        {logisticsOverview.activeJourneys.map((journey) => (
-                          <tr
-                            key={journey.id}
-                            className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70"
-                          >
-                            <td className="py-3.5 px-6 whitespace-nowrap">
-                              <p className="font-mono font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                                {journey.requestCode}
-                              </p>
-                              <div className="mt-1">
-                                <StatusIndicator status={journey.status} />
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                                {journey.assignedPartner?.fullName || 'Unassigned'}
-                              </p>
-                              <p className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
-                                {journey.partnerLiveLocation?.trackingState || 'UNASSIGNED'}
-                                {journey.partnerLiveLocation?.ageMinutes !== null &&
-                                journey.partnerLiveLocation?.ageMinutes !== undefined
-                                  ? ` (${journey.partnerLiveLocation.ageMinutes}m ago)`
-                                  : ''}
-                              </p>
-                            </td>
-                            <td className="py-3.5 px-6 font-mono">
-                              <span className="font-semibold text-[#087F8C] dark:text-[#54D6BE]">
-                                {journey.completedMilestoneCount} / {journey.totalMilestoneCount}
-                              </span>
-                              <span className="block text-[11px] font-sans text-[#25343A]/70 dark:text-[#A9BEC0]">
-                                {journey.serviceArea || journey.pickupAddress}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 max-w-md">
-                              <span
-                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase mr-2 ${
-                                  journey.riskLevel === 'HIGH'
-                                    ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
-                                    : journey.riskLevel === 'MEDIUM'
-                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                }`}
-                              >
-                                {journey.riskLevel}
-                              </span>
-                              <span className="text-[#25343A]/85 dark:text-[#A9BEC0]">
-                                {journey.potentialIssue}
-                              </span>
-                              {journey.exceptionResolvedAt && (
-                                <span className="block mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                                  Resolved: {journey.exceptionResolutionNotes}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-6 text-right whitespace-nowrap space-x-1.5">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleOpenPickupHistory(journey.id)}
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Timeline</span>
-                              </Button>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => {
-                                  setResolveExceptionTarget(journey);
-                                  setResolveExceptionNotes(
-                                    journey.exceptionResolutionNotes || ''
-                                  );
-                                }}
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                <span>Resolve Exception</span>
-                              </Button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              {/* SUB-TAB 1: LIVE JOURNEYS & EXCEPTIONS */}
+              {logisticsSubTab === 'journeys' && (
+                <Card padding="p-0" className="overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-[#E2EAE9] dark:border-[#30464C] flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                        Active Pickup &amp; Delivery Journeys
+                      </h3>
+                      <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+                        {logisticsOverview.verifiedDeliveries} verified deliveries ·{' '}
+                        {logisticsOverview.recycledRequests} recycled ·{' '}
+                        {logisticsOverview.deliveries.rejected} delivery rejections
+                      </p>
+                    </div>
                   </div>
-                ) : (
-                  <EmptyState
-                    title="No active journeys in progress"
-                    description="All current pickup requests have completed recycling or been closed."
-                  />
-                )}
-              </Card>
-
-              {/* Partner Availability & Workload Table */}
-              <Card padding="p-0" className="overflow-hidden">
-                <div className="p-6 border-b border-[#E2EAE9] dark:border-[#30464C]">
-                  <h3 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                    Collection Partner Readiness, GPS Freshness &amp; Active Workload
-                  </h3>
-                  <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0] mt-0.5">
-                    Real-time availability, service coverage, browser GPS sharing toggle, staleness, and concurrent job load.
-                  </p>
-                </div>
-                {logisticsPartners.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                          <th className="py-3.5 px-6">Partner</th>
-                          <th className="py-3.5 px-6">Account &amp; Availability</th>
-                          <th className="py-3.5 px-6">Service Area &amp; Radius</th>
-                          <th className="py-3.5 px-6">Browser GPS &amp; Freshness</th>
-                          <th className="py-3.5 px-6 text-right">Active / Cap</th>
-                          <th className="py-3.5 px-6 text-right">Verified Deliveries</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
-                        {logisticsPartners.map((partner) => (
-                          <tr
-                            key={partner.id}
-                            className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70"
-                          >
-                            <td className="py-3.5 px-6">
-                              <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                                {partner.fullName}
-                              </p>
-                              <p className="text-[#25343A]/70 dark:text-[#A9BEC0]">
-                                {partner.email}
-                              </p>
-                            </td>
-                            <td className="py-3.5 px-6 whitespace-nowrap space-x-1.5">
-                              <StatusIndicator
-                                status={partner.isActive ? partner.availabilityStatus : 'INACTIVE'}
-                              />
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span>{partner.serviceArea || 'Not set'}</span>
-                              <span className="block font-mono text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
-                                Radius: {partner.serviceRadiusKm} km
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 font-mono">
-                              <div className="flex items-center gap-1.5">
+                  {Array.isArray(logisticsOverview.activeJourneys) &&
+                  logisticsOverview.activeJourneys.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                            <th className="py-3 px-4">Request &amp; Status</th>
+                            <th className="py-3 px-4">Assigned Partner &amp; GPS</th>
+                            <th className="py-3 px-4">Milestone</th>
+                            <th className="py-3 px-4">Risk &amp; Observed Condition</th>
+                            <th className="py-3 px-4 text-right">Intervention</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
+                          {logisticsOverview.activeJourneys.map((journey) => (
+                            <tr
+                              key={journey.id}
+                              className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70"
+                            >
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <p className="font-mono font-bold text-[#123F46] dark:text-[#EAF3F3]">
+                                  {journey.requestCode}
+                                </p>
+                                <div className="mt-1">
+                                  <StatusIndicator status={journey.status} />
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                                  {journey.assignedPartner?.fullName || 'Unassigned'}
+                                </p>
+                                <p className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
+                                  {journey.partnerLiveLocation?.trackingState || 'UNASSIGNED'}
+                                  {journey.partnerLiveLocation?.ageMinutes !== null &&
+                                  journey.partnerLiveLocation?.ageMinutes !== undefined
+                                    ? ` (${journey.partnerLiveLocation.ageMinutes}m ago)`
+                                    : ''}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 font-mono tabular-nums">
+                                <span className="font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                                  {journey.completedMilestoneCount} / {journey.totalMilestoneCount}
+                                </span>
+                                <span className="block text-[11px] font-sans text-[#25343A]/70 dark:text-[#A9BEC0] truncate max-w-[200px]">
+                                  {journey.serviceArea || journey.pickupAddress}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 max-w-md">
                                 <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold ${
-                                    partner.locationSharingEnabled
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                      : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                  className={`font-bold uppercase mr-1.5 ${
+                                    journey.riskLevel === 'HIGH'
+                                      ? 'text-red-700 dark:text-red-400'
+                                      : journey.riskLevel === 'MEDIUM'
+                                        ? 'text-amber-700 dark:text-amber-300'
+                                        : 'text-emerald-700 dark:text-emerald-400'
                                   }`}
                                 >
-                                  {partner.locationSharingEnabled ? 'SHARING ON' : 'SHARING OFF'}
+                                  {journey.riskLevel} ·
                                 </span>
-                                {partner.hasCoordinates && (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold ${
-                                      partner.isLocationStale
-                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                    }`}
-                                  >
-                                    {partner.isLocationStale
-                                      ? `STALE (${partner.locationAgeMinutes ?? '?'}m)`
-                                      : 'LIVE'}
+                                <span className="text-[#25343A]/85 dark:text-[#A9BEC0]">
+                                  {journey.potentialIssue}
+                                </span>
+                                {journey.exceptionResolvedAt && (
+                                  <span className="block mt-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    Resolved: {journey.exceptionResolutionNotes}
                                   </span>
                                 )}
-                              </div>
-                              {partner.hasCoordinates ? (
-                                <span className="block mt-1 text-[#087F8C] dark:text-[#54D6BE]">
-                                  {partner.latitude.toFixed(3)}, {partner.longitude.toFixed(3)}
-                                </span>
-                              ) : (
-                                <span className="block mt-1 text-[#25343A]/55 dark:text-[#A9BEC0]/65">
-                                  No GPS coordinates
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-6 text-right font-mono font-semibold">
-                              {partner.activeJobsCount} / {partner.maxActiveJobs}
-                            </td>
-                            <td className="py-3.5 px-6 text-right font-mono">
-                              {partner.completedDeliveries}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap space-x-1">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleOpenPickupHistory(journey.id)}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Timeline</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    setResolveExceptionTarget(journey);
+                                    setResolveExceptionNotes(
+                                      journey.exceptionResolutionNotes || ''
+                                    );
+                                  }}
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  <span>Resolve</span>
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      title="No active journeys in progress"
+                      description="All current pickup requests have completed recycling or been closed."
+                    />
+                  )}
+                </Card>
+              )}
+
+              {/* SUB-TAB 2: PARTNER READINESS */}
+              {logisticsSubTab === 'partners' && (
+                <Card padding="p-0" className="overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-[#E2EAE9] dark:border-[#30464C]">
+                    <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                      Collection Partner Readiness, GPS Freshness &amp; Active Workload
+                    </h3>
+                    <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+                      Availability, service area coverage, opt-in browser GPS state, staleness, and concurrent workload.
+                    </p>
                   </div>
-                ) : (
-                  <EmptyState
-                    title="No collection partners registered"
-                    description="Promote an active Citizen account to COLLECTION_PARTNER on the Users & Roles tab."
-                  />
-                )}
-              </Card>
+                  {logisticsPartners.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                            <th className="py-3 px-4">Partner</th>
+                            <th className="py-3 px-4">Availability</th>
+                            <th className="py-3 px-4">Service Area &amp; Radius</th>
+                            <th className="py-3 px-4">GPS Freshness</th>
+                            <th className="py-3 px-4 text-right">Active / Cap</th>
+                            <th className="py-3 px-4 text-right">Verified</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
+                          {logisticsPartners.map((partner) => (
+                            <tr
+                              key={partner.id}
+                              className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70"
+                            >
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                                  {partner.fullName}
+                                </p>
+                                <p className="text-[#25343A]/70 dark:text-[#A9BEC0]">
+                                  {partner.email}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <StatusIndicator
+                                  status={partner.isActive ? partner.availabilityStatus : 'INACTIVE'}
+                                />
+                              </td>
+                              <td className="py-3 px-4">
+                                <span>{partner.serviceArea || 'Not set'}</span>
+                                <span className="block font-mono text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
+                                  Radius: {partner.serviceRadiusKm} km
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-mono">
+                                <div className="text-[11px] font-sans">
+                                  <span
+                                    className={
+                                      partner.locationSharingEnabled
+                                        ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                        : 'text-[#25343A]/65 dark:text-[#A9BEC0]'
+                                    }
+                                  >
+                                    {partner.locationSharingEnabled ? 'Sharing On' : 'Sharing Off'}
+                                  </span>
+                                  {partner.hasCoordinates && (
+                                    <>
+                                      <span className="mx-1.5 text-[#25343A]/35">·</span>
+                                      <span
+                                        className={
+                                          partner.isLocationStale
+                                            ? 'font-semibold text-amber-700 dark:text-amber-300'
+                                            : 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                        }
+                                      >
+                                        {partner.isLocationStale
+                                          ? `Stale (${partner.locationAgeMinutes ?? '?'}m)`
+                                          : 'Live'}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                {partner.hasCoordinates ? (
+                                  <span className="block mt-0.5 text-[11px] text-[#087F8C] dark:text-[#54D6BE]">
+                                    {partner.latitude.toFixed(3)}, {partner.longitude.toFixed(3)}
+                                  </span>
+                                ) : (
+                                  <span className="block mt-0.5 text-[11px] text-[#25343A]/55 dark:text-[#A9BEC0]/65">
+                                    No GPS coordinates
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
+                                {partner.activeJobsCount} / {partner.maxActiveJobs}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums">
+                                {partner.completedDeliveries}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      title="No collection partners registered"
+                      description="Promote an active Citizen account to COLLECTION_PARTNER on the Users & Roles tab."
+                    />
+                  )}
+                </Card>
+              )}
+
+              {/* SUB-TAB 3: AUTOMATION GOVERNANCE & DEFAULT DEMONSTRATION LOCATIONS */}
+              {logisticsSubTab === 'governance' && (
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                  {/* Admin-Configurable Default Demonstration Locations */}
+                  <Card padding="p-5" className="xl:col-span-5 space-y-4 border-[#087F8C]/30">
+                    <div className="flex items-start gap-2.5">
+                      <MapPin className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] mt-0.5 shrink-0" />
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                          Default Demonstration Locations
+                        </h3>
+                        <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0] mt-0.5">
+                          Editable initial suggestions shown only when a user has not entered their own location. Updating these never overwrites existing saved user profiles, historical pickups, or real GPS coordinates.
+                        </p>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleSaveDefaultLocations} className="space-y-3.5">
+                      <InputField
+                        id="admin-default-citizen-location"
+                        label="Default Citizen Pickup Suggestion"
+                        placeholder="Lovely Professional University (LPU), Phagwara, Punjab, India"
+                        value={defaultLocationsForm.defaultCitizenPickupLocation}
+                        onChange={(val) =>
+                          setDefaultLocationsForm((p) => ({
+                            ...p,
+                            defaultCitizenPickupLocation: val,
+                          }))
+                        }
+                        required
+                      />
+                      <InputField
+                        id="admin-default-partner-area"
+                        label="Default Partner Service Area Suggestion"
+                        placeholder="Lovely Professional University (LPU), Phagwara, Punjab, India"
+                        value={defaultLocationsForm.defaultPartnerServiceArea}
+                        onChange={(val) =>
+                          setDefaultLocationsForm((p) => ({
+                            ...p,
+                            defaultPartnerServiceArea: val,
+                          }))
+                        }
+                        required
+                      />
+                      <InputField
+                        id="admin-default-recycler-city"
+                        label="Default Recycler City Suggestion"
+                        placeholder="Jalandhar, Punjab, India"
+                        value={defaultLocationsForm.defaultRecyclerCity}
+                        onChange={(val) =>
+                          setDefaultLocationsForm((p) => ({
+                            ...p,
+                            defaultRecyclerCity: val,
+                          }))
+                        }
+                        helperText="City-level suggestion only — never invents exact facility street address or GPS."
+                        required
+                      />
+                      <div className="flex justify-end pt-1">
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="sm"
+                          disabled={savingDefaultLocations}
+                        >
+                          {savingDefaultLocations && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          <span>Save Default Locations</span>
+                        </Button>
+                      </div>
+                    </form>
+                  </Card>
+
+                  {/* Dispatch & Live Logistics SLA Governance Thresholds */}
+                  <Card padding="p-5" className="xl:col-span-7 space-y-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                        Autonomous Dispatch &amp; SLA Governance Thresholds
+                      </h3>
+                      <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0] mt-0.5">
+                        PostgreSQL-persisted radius, capacity, offer timeout, journey SLA thresholds, and GPS staleness rules enforced by the deterministic dispatch engine and Live Logistics Agent.
+                      </p>
+                    </div>
+                    <form onSubmit={handleSaveGovernanceSettings} className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        <InputField
+                          id="gov-radius"
+                          label="Default Service Radius (km)"
+                          type="number"
+                          value={governanceForm.defaultServiceRadiusKm}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, defaultServiceRadiusKm: val }))
+                          }
+                        />
+                        <InputField
+                          id="gov-max-jobs"
+                          label="Max Active Jobs / Partner"
+                          type="number"
+                          value={governanceForm.maxActiveJobsPerPartner}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, maxActiveJobsPerPartner: val }))
+                          }
+                        />
+                        <InputField
+                          id="gov-accept-timeout"
+                          label="Offer Timeout (min)"
+                          type="number"
+                          value={governanceForm.acceptanceTimeoutMinutes}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, acceptanceTimeoutMinutes: val }))
+                          }
+                        />
+                        <InputField
+                          id="gov-stale-gps"
+                          label="Stale GPS Threshold (min)"
+                          type="number"
+                          value={governanceForm.staleLocationThresholdMinutes}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({
+                              ...p,
+                              staleLocationThresholdMinutes: val,
+                            }))
+                          }
+                        />
+                        <InputField
+                          id="gov-start-delay"
+                          label="Journey Start SLA (min)"
+                          type="number"
+                          value={governanceForm.journeyStartDelayMinutes}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, journeyStartDelayMinutes: val }))
+                          }
+                        />
+                        <InputField
+                          id="gov-pickup-delay"
+                          label="Pickup Transit SLA (min)"
+                          type="number"
+                          value={governanceForm.pickupTransitDelayMinutes}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, pickupTransitDelayMinutes: val }))
+                          }
+                        />
+                        <InputField
+                          id="gov-delivery-delay"
+                          label="Delivery Transit SLA (min)"
+                          type="number"
+                          value={governanceForm.deliveryTransitDelayMinutes}
+                          onChange={(val) =>
+                            setGovernanceForm((p) => ({ ...p, deliveryTransitDelayMinutes: val }))
+                          }
+                        />
+                      </div>
+                      <div className="flex justify-end pt-1">
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="sm"
+                          disabled={savingGovernance}
+                        >
+                          {savingGovernance && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Save SLA Thresholds</span>
+                        </Button>
+                      </div>
+                    </form>
+                  </Card>
+                </div>
+              )}
+
+              {/* SUB-TAB 4: ISOLATED ACADEMIC SIMULATION */}
+              {logisticsSubTab === 'simulation' && <LogisticsSimulationPanel />}
 
               <ConfirmDialog
                 open={Boolean(resolveExceptionTarget)}
@@ -2427,124 +2481,6 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* TAB 5: EPR LEDGER (ADMIN) */}
-      {activeTab === 'epr' && (
-        <Card padding="p-0" className="overflow-hidden">
-          <div className="p-6 border-b border-[#E2EAE9] dark:border-[#30464C] flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                Append-Only EPR Credit Ledger
-              </h2>
-              <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                Immutable ledger entries from PostgreSQL. Issue credits from verified batches on the Recycling Review tab or append audited adjustments/reversals below.
-              </p>
-            </div>
-            <select
-              value={eprType}
-              onChange={(e) => {
-                setEprType(e.target.value);
-                setEprPage(1);
-              }}
-              aria-label="Filter EPR entries by type"
-              className="px-2.5 py-1.5 text-xs bg-[#F1F8F7] dark:bg-[#16262C] rounded-lg border border-[#E2EAE9] dark:border-[#30464C]"
-            >
-              <option value="">All Entry Types</option>
-              <option value="CREDIT_ISSUED">CREDIT_ISSUED</option>
-              <option value="ADJUSTMENT">ADJUSTMENT</option>
-              <option value="REVERSAL">REVERSAL</option>
-            </select>
-          </div>
-
-          {eprLoading ? (
-            <LoadingState label="Loading EPR ledger entries..." />
-          ) : eprEntries.length > 0 ? (
-            <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                      <th className="py-3.5 px-6">Transaction Ref</th>
-                      <th className="py-3.5 px-6">Batch</th>
-                      <th className="py-3.5 px-6">Type</th>
-                      <th className="py-3.5 px-6 text-right">Weight (kg)</th>
-                      <th className="py-3.5 px-6 text-right">Credits</th>
-                      <th className="py-3.5 px-6 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
-                    {eprEntries.map((e) => (
-                      <tr key={e.id} className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70">
-                        <td className="py-3.5 px-6 font-mono font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                          {e.transactionReference}
-                        </td>
-                        <td className="py-3.5 px-6 font-mono">{e.batch?.batchCode || '—'}</td>
-                        <td className="py-3.5 px-6 whitespace-nowrap">
-                          <StatusIndicator status={e.entryType} />
-                        </td>
-                        <td className="py-3.5 px-6 text-right font-mono">
-                          {Number(e.verifiedRecycledWeightKg).toFixed(2)}
-                        </td>
-                        <td className="py-3.5 px-6 text-right font-mono font-semibold text-[#087F8C] dark:text-[#54D6BE]">
-                          {Number(e.creditAmount).toFixed(2)} {e.creditUnit}
-                        </td>
-                        <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={async () => {
-                                setEprDetail({ open: true, loading: true, data: null, error: null });
-                                try {
-                                  const res = await getEprLedgerEntryById(e.id);
-                                  setEprDetail({ open: true, loading: false, data: res?.ledgerEntry, error: null });
-                                } catch (err) {
-                                  setEprDetail({ open: true, loading: false, data: null, error: formatApiErrorMessage(err) });
-                                }
-                              }}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Audit</span>
-                            </Button>
-                            {e.entryType !== 'REVERSAL' && (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => {
-                                  setAdjustTarget(e);
-                                  setAdjustForm({
-                                    entryType: 'ADJUSTMENT',
-                                    creditAmount: '',
-                                    conversionBasis: '',
-                                    reason: '',
-                                  });
-                                  setAdjustError(null);
-                                }}
-                              >
-                                Adjust / Reverse
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <PaginationControls
-                pagination={eprPagination}
-                onPageChange={setEprPage}
-                disabled={eprLoading}
-              />
-            </>
-          ) : (
-            <EmptyState
-              title="No EPR ledger entries recorded"
-              description="Verify a completed recycling batch and issue EPR credits with an explicit conversion basis."
-            />
-          )}
-        </Card>
-      )}
-
       {/* TAB 6: USERS & ROLE / STATUS MANAGEMENT */}
       {activeTab === 'users' && (
         <Card padding="p-0" className="overflow-hidden">
@@ -2810,10 +2746,7 @@ export default function AdminDashboard() {
               </div>
               {collectionAiError && <StatusNotice variant="error" message={collectionAiError} />}
               {collectionAiReport && (
-                <VerificationAgentReportCard
-                  structured={collectionAiReport.structured}
-                  verification={collectionAiReport.verification}
-                />
+                <VerificationAgentReportCard report={collectionAiReport} />
               )}
             </div>
           </div>
@@ -3009,10 +2942,7 @@ export default function AdminDashboard() {
               </div>
               {batchAiError && <StatusNotice variant="error" message={batchAiError} />}
               {batchAiReport && (
-                <RecyclingAgentReportCard
-                  structured={batchAiReport.structured}
-                  verification={batchAiReport.verification}
-                />
+                <RecyclingAgentReportCard report={batchAiReport} />
               )}
             </div>
           </div>
@@ -3464,10 +3394,7 @@ export default function AdminDashboard() {
             </div>
             {eprAiError && <StatusNotice variant="error" message={eprAiError} />}
             {eprAiReport && (
-              <EprComplianceAgentReportCard
-                structured={eprAiReport.structured}
-                verification={eprAiReport.verification}
-              />
+              <EprComplianceAgentReportCard report={eprAiReport} />
             )}
           </div>
 
@@ -3487,93 +3414,6 @@ export default function AdminDashboard() {
             <Button type="submit" variant="primary" size="sm" disabled={issuingEpr}>
               {issuingEpr && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Issue Immutable Entry</span>
-            </Button>
-          </div>
-        </form>
-      </ModalFrame>
-
-      {/* EPR Detail Modal */}
-      <ModalFrame
-        open={eprDetail.open}
-        title={eprDetail.data ? `Ledger Entry ${eprDetail.data.transactionReference}` : 'EPR Ledger Audit'}
-        onClose={() => setEprDetail({ open: false, loading: false, data: null, error: null })}
-      >
-        {eprDetail.loading ? (
-          <LoadingState label="Loading ledger audit record..." />
-        ) : eprDetail.error ? (
-          <StatusNotice variant="error" message={eprDetail.error} />
-        ) : eprDetail.data ? (
-          <div className="space-y-3 text-xs">
-            <dl className="grid grid-cols-2 gap-3">
-              <div><dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Type</dt><dd className="mt-0.5"><StatusIndicator status={eprDetail.data.entryType} /></dd></div>
-              <div><dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Credits</dt><dd className="mt-0.5 font-mono font-semibold">{eprDetail.data.creditAmount} {eprDetail.data.creditUnit}</dd></div>
-              <div className="col-span-2"><dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Conversion Basis</dt><dd className="mt-0.5">{eprDetail.data.conversionBasis}</dd></div>
-              <div className="col-span-2"><dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Audit Notes</dt><dd className="mt-0.5">{eprDetail.data.auditNotes || 'None'}</dd></div>
-            </dl>
-            {Array.isArray(eprDetail.data.linkedAdjustments) && eprDetail.data.linkedAdjustments.length > 0 && (
-              <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
-                <p className="font-semibold mb-1.5">Linked Adjustments / Reversals</p>
-                {eprDetail.data.linkedAdjustments.map((adj) => (
-                  <div key={adj.id} className="p-2 rounded bg-[#F1F8F7] dark:bg-[#16262C] flex justify-between mb-1">
-                    <span className="font-mono">{adj.transactionReference} ({adj.entryType})</span>
-                    <span className="font-mono font-semibold">{adj.creditAmount}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </ModalFrame>
-
-      {/* EPR Adjustment / Reversal Modal */}
-      <ModalFrame
-        open={Boolean(adjustTarget)}
-        title={`Append Audit Entry — ${adjustTarget?.transactionReference || ''}`}
-        subtitle="Original ledger entry remains immutable."
-        onClose={() => setAdjustTarget(null)}
-      >
-        <form onSubmit={handleAdjustEprSubmit} noValidate className="space-y-4">
-          {adjustError && <StatusNotice variant="error" message={adjustError} />}
-          <div>
-            <label htmlFor="adj-type" className="block text-sm font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5">
-              Entry Type
-            </label>
-            <select
-              id="adj-type"
-              value={adjustForm.entryType}
-              onChange={(e) => setAdjustForm((p) => ({ ...p, entryType: e.target.value }))}
-              className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#16262C] rounded-lg border border-[#E2EAE9] dark:border-[#30464C]"
-            >
-              <option value="ADJUSTMENT">ADJUSTMENT</option>
-              <option value="REVERSAL">REVERSAL</option>
-            </select>
-          </div>
-          {adjustForm.entryType === 'ADJUSTMENT' && (
-            <InputField
-              id="adj-amount"
-              label="Credit Delta (positive or negative)"
-              type="number"
-              placeholder="e.g., -2.5"
-              value={adjustForm.creditAmount}
-              onChange={(val) => setAdjustForm((p) => ({ ...p, creditAmount: val }))}
-              required
-            />
-          )}
-          <InputField
-            id="adj-reason"
-            label="Audit Reason (Required, min 5 chars)"
-            placeholder="e.g., Audit recalibration after lab assay verification"
-            value={adjustForm.reason}
-            onChange={(val) => setAdjustForm((p) => ({ ...p, reason: val }))}
-            required
-          />
-          <div className="pt-2 flex justify-end gap-2.5">
-            <Button variant="secondary" size="sm" onClick={() => setAdjustTarget(null)} disabled={adjusting}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={adjusting}>
-              {adjusting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Append Entry</span>
             </Button>
           </div>
         </form>

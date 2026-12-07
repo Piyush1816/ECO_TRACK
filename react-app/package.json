@@ -7,7 +7,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "node --check vite.config.js && node --check src/hooks/useFormValidation.js && node --check src/hooks/useTheme.js && node --check src/lib/apiClient.js && node --check src/services/pickupService.js && node --check src/utils/sampleData.js && node --check src/utils/validators.js"
+    "lint": "node --check vite.config.js && node --check src/hooks/useAuth.js && node --check src/hooks/useFormValidation.js && node --check src/hooks/useTheme.js && node --check src/lib/apiClient.js && node --check src/services/authService.js && node --check src/services/categoryService.js && node --check src/services/pickupService.js && node --check src/services/partnerService.js && node --check src/services/recyclerService.js && node --check src/services/adminService.js && node --check src/services/notificationService.js && node --check src/services/aiService.js && node --check src/utils/batchReviewGuard.js && node --check src/utils/deviceItems.js && node --check src/utils/logisticsSimulation.js && node --check src/utils/partnerWorkflow.js && node --check src/utils/sampleData.js && node --check src/utils/validators.js"
   },
   "dependencies": {
     "lucide-react": "^0.546.0",

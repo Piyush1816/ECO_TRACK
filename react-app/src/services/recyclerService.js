@@ -9,6 +9,8 @@ export function getRecyclerFacilityProfile({ signal } = {}) {
 }
 
 export function updateRecyclerFacilityProfile({
+  fullName,
+  phone,
   facilityName,
   facilityAddress,
   serviceArea,
@@ -16,17 +18,27 @@ export function updateRecyclerFacilityProfile({
   longitude,
 }) {
   const payload = {};
+  if (fullName !== undefined) payload.fullName = fullName.trim();
+  if (phone !== undefined) payload.phone = phone === null ? null : phone.trim() || null;
   if (facilityName !== undefined) payload.facilityName = facilityName.trim();
-  if (facilityAddress !== undefined) payload.facilityAddress = facilityAddress.trim() || null;
-  if (serviceArea !== undefined) payload.serviceArea = serviceArea.trim() || null;
-  if (
-    latitude !== undefined &&
-    longitude !== undefined &&
-    latitude !== '' &&
-    longitude !== ''
-  ) {
-    payload.latitude = latitude === null ? null : Number(latitude);
-    payload.longitude = longitude === null ? null : Number(longitude);
+  if (facilityAddress !== undefined) {
+    payload.facilityAddress =
+      facilityAddress === null ? null : facilityAddress.trim() || null;
+  }
+  if (serviceArea !== undefined) {
+    payload.serviceArea = serviceArea === null ? null : serviceArea.trim() || null;
+  }
+  if (latitude !== undefined || longitude !== undefined) {
+    if (
+      (latitude === null || latitude === '') &&
+      (longitude === null || longitude === '')
+    ) {
+      payload.latitude = null;
+      payload.longitude = null;
+    } else if (latitude !== '' && longitude !== '') {
+      payload.latitude = Number(latitude);
+      payload.longitude = Number(longitude);
+    }
   }
   return apiPatch('/recycling/profile/facility', payload);
 }

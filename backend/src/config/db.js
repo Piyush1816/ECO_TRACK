@@ -592,6 +592,72 @@ export async function ensureLiveLogisticsSchema() {
   return liveLogisticsSchemaPromise;
 }
 
+let defaultLocationSettingsSchemaPromise = null;
+
+/**
+ * Safely and idempotently applies backend/sql/013_default_location_settings.sql
+ * to add configurable default location suggestion columns to dispatch_settings.
+ * Never alters historical pickup requests or existing user profiles.
+ */
+export async function ensureDefaultLocationSettingsSchema() {
+  if (!isDatabaseConfigured()) {
+    return { applied: false, reason: 'not_configured' };
+  }
+
+  if (defaultLocationSettingsSchemaPromise) {
+    return defaultLocationSettingsSchemaPromise;
+  }
+
+  defaultLocationSettingsSchemaPromise = (async () => {
+    try {
+      await ensureLogisticsDispatchSchema();
+      const check = await query(
+        `SELECT
+           (to_regclass('public.dispatch_settings') IS NOT NULL) AS table_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'dispatch_settings'
+               AND column_name = 'default_citizen_pickup_location'
+           ) AS col_exists`
+      );
+      const row = check.rows[0];
+      if (!row?.table_exists) {
+        defaultLocationSettingsSchemaPromise = null;
+        return { applied: false, reason: 'schema_not_initialized' };
+      }
+
+      if (!row.col_exists) {
+        const sqlPath = path.resolve(
+          __dirname,
+          '../../sql/013_default_location_settings.sql'
+        );
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
+        return { applied: true, alreadyExisted: false };
+      }
+
+      return { applied: true, alreadyExisted: true };
+    } catch (error) {
+      defaultLocationSettingsSchemaPromise = null;
+      console.error(
+        'Warning: Could not auto-apply 013_default_location_settings.sql:',
+        error.message
+      );
+      return { applied: false, reason: error.message };
+    }
+  })();
+
+  return defaultLocationSettingsSchemaPromise;
+}
+
 /**
  * Cleanly shuts down the pool on server exit.
  */

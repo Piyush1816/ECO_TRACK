@@ -5,7 +5,6 @@ import {
   RefreshCw,
   Loader2,
   ShieldCheck,
-  Clock,
   CheckCircle2,
   AlertTriangle,
   XCircle,
@@ -17,23 +16,12 @@ import {
   Layers,
   Database,
   Cpu,
-  MapPin,
-  Calendar,
-  Scale,
-  Info,
-  ArrowUpRight,
-  RotateCcw,
-  Lock,
-  FileCheck2,
-  Recycle,
-  Award,
   BarChart3,
   Navigation,
 } from 'lucide-react';
 import Card from './Card';
 import Button from './Button';
 import Badge from './Badge';
-import DeviceTagInput from './DeviceTagInput';
 import DeviceTagList from './DeviceTagList';
 import CitizenAiPickupIntake from './CitizenAiPickupIntake';
 import PlatformIntelligencePanel from './PlatformIntelligencePanel';
@@ -44,17 +32,12 @@ import {
 } from './Phase3To6AgentReportCards';
 import { StatusNotice, LoadingState } from './WorkspaceFeedback';
 import { formatApiErrorMessage } from '../../lib/apiClient';
-import { formatDeviceItemsSummary } from '../../utils/deviceItems';
 import {
   fetchAiSystemStatus,
   fetchRegisteredAiAgents,
   askEcoTrackAi,
-  validatePickupWithAi,
-  recommendDispatchWithAi,
   fetchMyAiHistory,
 } from '../../services/aiService';
-import { listMyPickups } from '../../services/pickupService';
-import { listAdminPickups } from '../../services/adminService';
 import { fetchEwasteCategories } from '../../services/categoryService';
 
 const SUGGESTED_QUESTIONS_BY_ROLE = {
@@ -88,25 +71,6 @@ const SUGGESTED_QUESTIONS_BY_ROLE = {
     'Show all delayed pickups and journeys that need intervention',
   ],
 };
-
-const AGENT_ICON_MAP = {
-  'general-assistant': Bot,
-  'validation-agent': ClipboardCheck,
-  'dispatch-agent': Truck,
-  'verification-agent': FileCheck2,
-  'recycling-agent': Recycle,
-  'epr-compliance-agent': Award,
-  'intelligence-agent': BarChart3,
-  'live-logistics-agent': Navigation,
-};
-
-function getTodayIsoDate() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 function formatTimestamp(isoString) {
   if (!isoString) return '—';
@@ -239,21 +203,23 @@ export default function AiAssistantPanel({
   userRole = 'CITIZEN',
   onPickupCreated = null,
   onViewPickupTracking = null,
+  defaultCitizenPickupLocation = '',
+  savedUserAddress = '',
+  savedServiceArea = '',
+  initialTab = null,
 }) {
   const isCitizen = userRole === 'CITIZEN';
-  const canUseValidationAgent = userRole === 'CITIZEN' || userRole === 'ADMIN';
-  const canUseDispatchRecommendation = userRole === 'ADMIN';
-  const hasOperationalTools = canUseValidationAgent || canUseDispatchRecommendation;
 
-  // Top-level Workspace Tab: 'intake' (CITIZEN) | 'tools' | 'ask' | 'overview' | 'history'
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState(
-    isCitizen ? 'intake' : hasOperationalTools ? 'tools' : 'ask'
-  );
-
-  // Active Operational Agent inside 'tools' tab: 'validation-agent' | 'dispatch-agent'
-  const [activeToolAgent, setActiveToolAgent] = useState(
-    canUseValidationAgent ? 'validation-agent' : 'dispatch-agent'
-  );
+  // Top-level Workspace Tab:
+  // CITIZEN: 'intake' | 'ask' | 'history'
+  // ADMIN: 'intelligence' | 'ask' | 'history' (default: 'ask')
+  // PARTNER / RECYCLER: 'ask' | 'history' (default: 'ask')
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState(() => {
+    if (initialTab && initialTab !== 'tools' && initialTab !== 'overview') {
+      return initialTab;
+    }
+    return isCitizen ? 'intake' : 'ask';
+  });
 
   const [statusData, setStatusData] = useState(null);
   const [agentsData, setAgentsData] = useState({
@@ -269,10 +235,6 @@ export default function AiAssistantPanel({
   });
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-
-  // Selectable Pickups & Categories for Validation / Dispatch tools
-  const [availablePickups, setAvailablePickups] = useState([]);
-  const [pickupsLoading, setPickupsLoading] = useState(false);
   const [categories, setCategories] = useState([]);
 
   // Ask AI Chat State
@@ -282,34 +244,6 @@ export default function AiAssistantPanel({
   const [askError, setAskError] = useState(null);
   const [askErrorDiagnostics, setAskErrorDiagnostics] = useState(null);
   const [latestTurn, setLatestTurn] = useState(null);
-
-  // Phase 2 Validation Agent Tool State
-  const [validationMode, setValidationMode] = useState('DRAFT_FORM'); // 'EXISTING_PICKUP' | 'DRAFT_FORM'
-  const [selectedValidationPickupCode, setSelectedValidationPickupCode] = useState('');
-  const [validationRequestCode, setValidationRequestCode] = useState('');
-
-  // Structured Pre-Submission Validation Form State
-  const [draftDeviceItems, setDraftDeviceItems] = useState([
-    { name: 'Laptop', quantity: 2 },
-    { name: 'Adapter', quantity: 1 },
-    { name: 'Monitor', quantity: 1 },
-  ]);
-  const [draftCategoryName, setDraftCategoryName] = useState('IT & Telecom Equipment');
-  const [draftPickupAddress, setDraftPickupAddress] = useState(
-    '42 Green Tech Park, Outer Ring Road, Bengaluru 560103'
-  );
-  const [draftPreferredDate, setDraftPreferredDate] = useState(getTodayIsoDate());
-  const [draftEstimatedWeightKg, setDraftEstimatedWeightKg] = useState('4.5');
-  const [draftServiceArea, setDraftServiceArea] = useState('Bengaluru South');
-  const [draftLatitude, setDraftLatitude] = useState('');
-  const [draftLongitude, setDraftLongitude] = useState('');
-  const [draftFormErrors, setDraftFormErrors] = useState({});
-  const [locatingGps, setLocatingGps] = useState(false);
-  const [gpsNotice, setGpsNotice] = useState(null);
-
-  // Phase 2 Intelligent Dispatch Agent Tool State (Admin)
-  const [selectedDispatchPickupCode, setSelectedDispatchPickupCode] = useState('');
-  const [dispatchRequestCode, setDispatchRequestCode] = useState('');
 
   const loadAiWorkspace = useCallback(async () => {
     setInitialLoading(true);
@@ -341,37 +275,23 @@ export default function AiAssistantPanel({
     }
   }, []);
 
-  const loadContextPickupsAndCategories = useCallback(async () => {
-    if (!canUseValidationAgent && !canUseDispatchRecommendation) return;
-
-    setPickupsLoading(true);
+  const loadCategoriesForIntake = useCallback(async () => {
+    if (!isCitizen) return;
     try {
-      const pickupPromise =
-        userRole === 'ADMIN'
-          ? listAdminPickups({ page: 1, limit: 25 })
-          : listMyPickups({ page: 1, limit: 25 });
-      const categoryPromise = fetchEwasteCategories().catch(() => ({ categories: [] }));
-
-      const [pickupRes, categoryRes] = await Promise.all([pickupPromise, categoryPromise]);
-      const rows = Array.isArray(pickupRes?.pickups) ? pickupRes.pickups : [];
-      setAvailablePickups(rows);
-
+      const categoryRes = await fetchEwasteCategories().catch(() => ({ categories: [] }));
       const catList = Array.isArray(categoryRes?.categories) ? categoryRes.categories : [];
       if (catList.length > 0) {
         setCategories(catList);
-        setDraftCategoryName((prev) => prev || catList[0].name);
       }
     } catch {
-      setAvailablePickups([]);
-    } finally {
-      setPickupsLoading(false);
+      // Non-blocking fallback
     }
-  }, [canUseValidationAgent, canUseDispatchRecommendation, userRole]);
+  }, [isCitizen]);
 
   useEffect(() => {
     loadAiWorkspace();
-    loadContextPickupsAndCategories();
-  }, [loadAiWorkspace, loadContextPickupsAndCategories]);
+    loadCategoriesForIntake();
+  }, [loadAiWorkspace, loadCategoriesForIntake]);
 
   const refreshStatusAndHistory = async () => {
     const [refreshedStatus, refreshedHistory] = await Promise.all([
@@ -390,69 +310,6 @@ export default function AiAssistantPanel({
       });
     }
   };
-
-  const handleUseCurrentGps = () => {
-    setGpsNotice(null);
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsNotice(
-        'Browser geolocation is unavailable. Stage 9 automatic dispatch will use your Service Area fallback.'
-      );
-      return;
-    }
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setDraftLatitude(pos.coords.latitude.toFixed(6));
-        setDraftLongitude(pos.coords.longitude.toFixed(6));
-        setGpsNotice('GPS coordinates attached for Haversine nearest-partner evaluation.');
-        setLocatingGps(false);
-      },
-      () => {
-        setGpsNotice(
-          'Location permission unavailable. You can still validate using Service Area fallback.'
-        );
-        setLocatingGps(false);
-      },
-      { enableHighAccuracy: false, timeout: 8000 }
-    );
-  };
-
-  /**
-   * Client-side pre-validation check matching EcoTrack's pickup form rules.
-   * Returns an object of field errors so the user sees immediate inline feedback,
-   * while still allowing advisory AI evaluation when desired.
-   */
-  const computeDraftFieldErrors = useCallback(() => {
-    const errs = {};
-    if (!Array.isArray(draftDeviceItems) || draftDeviceItems.length === 0) {
-      errs.deviceItems = 'Add at least one electronic device with a positive quantity.';
-    }
-    const trimmedAddress = draftPickupAddress.trim();
-    if (!trimmedAddress) {
-      errs.pickupAddress = 'Pickup address is required.';
-    } else if (trimmedAddress.length < 10) {
-      errs.pickupAddress = `Pickup address must be at least 10 characters (currently ${trimmedAddress.length}).`;
-    }
-    if (!draftPreferredDate || !/^\d{4}-\d{2}-\d{2}$/.test(draftPreferredDate.trim())) {
-      errs.preferredPickupDate = 'Select a valid preferred pickup date (YYYY-MM-DD).';
-    }
-    const numWeight = Number(draftEstimatedWeightKg);
-    if (
-      draftEstimatedWeightKg === '' ||
-      !Number.isFinite(numWeight) ||
-      numWeight <= 0 ||
-      numWeight > 5000
-    ) {
-      errs.estimatedWeightKg =
-        'Enter an estimated weight between 0.1 kg and 5000 kg.';
-    }
-    return errs;
-  }, [
-    draftDeviceItems,
-    draftPickupAddress,
-    draftPreferredDate,
-    draftEstimatedWeightKg,
-  ]);
 
   const handleAskSubmit = async (e, overridePrompt = null, overrideAgentId = undefined) => {
     if (e && typeof e.preventDefault === 'function') {
@@ -495,131 +352,6 @@ export default function AiAssistantPanel({
     }
   };
 
-  const handleRunValidationTool = async (e) => {
-    if (e && typeof e.preventDefault === 'function') {
-      e.preventDefault();
-    }
-    if (asking || !canUseValidationAgent) return;
-
-    if (validationMode === 'DRAFT_FORM') {
-      const fieldErrors = computeDraftFieldErrors();
-      setDraftFormErrors(fieldErrors);
-    } else {
-      setDraftFormErrors({});
-    }
-
-    setAsking(true);
-    setAskError(null);
-    setAskErrorDiagnostics(null);
-
-    try {
-      let payload;
-      let displayPrompt;
-
-      if (validationMode === 'DRAFT_FORM') {
-        const parsedWeight =
-          draftEstimatedWeightKg !== '' && Number.isFinite(Number(draftEstimatedWeightKg))
-            ? Number(draftEstimatedWeightKg)
-            : null;
-        const formattedSummary = formatDeviceItemsSummary(draftDeviceItems);
-        const latNum =
-          draftLatitude !== '' && Number.isFinite(Number(draftLatitude))
-            ? Number(draftLatitude)
-            : null;
-        const lngNum =
-          draftLongitude !== '' && Number.isFinite(Number(draftLongitude))
-            ? Number(draftLongitude)
-            : null;
-
-        payload = {
-          draftPickup: {
-            deviceItems: draftDeviceItems,
-            itemsSummary: formattedSummary,
-            pickupAddress: draftPickupAddress.trim(),
-            preferredPickupDate: draftPreferredDate.trim() || null,
-            estimatedWeightKg: parsedWeight,
-            categoryName: draftCategoryName || 'Consumer & IT Electronics',
-            serviceArea: draftServiceArea.trim() || null,
-            pickupLatitude: latNum,
-            pickupLongitude: lngNum,
-          },
-          prompt: `Validate pre-submission pickup draft: devices "${formattedSummary || 'none'}", address "${draftPickupAddress.trim() || 'missing'}", preferred date "${draftPreferredDate || 'missing'}", estimated weight ${parsedWeight ?? 'unspecified'} kg, service area "${draftServiceArea.trim() || 'unspecified'}".`,
-        };
-        displayPrompt = payload.prompt;
-      } else {
-        const effectiveCode = (
-          validationRequestCode.trim() ||
-          selectedValidationPickupCode ||
-          ''
-        ).trim();
-
-        payload = {
-          requestCode: effectiveCode || null,
-          prompt: effectiveCode
-            ? `Validate pickup request ${effectiveCode} and check structured device quantities, request completeness, and duplicate anomalies.`
-            : 'Validate my latest pickup request and check structured device quantities, request completeness, and duplicate anomalies.',
-        };
-        displayPrompt = payload.prompt;
-      }
-
-      const result = await validatePickupWithAi(payload);
-      setLatestTurn({
-        prompt: displayPrompt,
-        result,
-      });
-      await refreshStatusAndHistory();
-    } catch (err) {
-      setAskError(
-        formatApiErrorMessage(err, 'Unable to run pickup validation with Validation Agent.')
-      );
-      setAskErrorDiagnostics(err?.diagnostics || err?.details || null);
-      await refreshStatusAndHistory();
-    } finally {
-      setAsking(false);
-    }
-  };
-
-  const handleRunDispatchTool = async (e) => {
-    if (e && typeof e.preventDefault === 'function') {
-      e.preventDefault();
-    }
-    if (asking || !canUseDispatchRecommendation) return;
-
-    setAsking(true);
-    setAskError(null);
-    setAskErrorDiagnostics(null);
-
-    try {
-      const effectiveCode = (
-        dispatchRequestCode.trim() ||
-        selectedDispatchPickupCode ||
-        ''
-      ).trim();
-
-      const displayPrompt = effectiveCode
-        ? `Analyze dispatch eligibility and recommend the optimal collection partner for pickup request ${effectiveCode}. Compare eligible partners, distances, and active workloads.`
-        : 'Analyze dispatch eligibility and recommend the optimal collection partner for the latest pickup request. Compare eligible partners, distances, and active workloads.';
-
-      const result = await recommendDispatchWithAi({
-        requestCode: effectiveCode || null,
-        prompt: displayPrompt,
-      });
-      setLatestTurn({
-        prompt: displayPrompt,
-        result,
-      });
-      await refreshStatusAndHistory();
-    } catch (err) {
-      setAskError(
-        formatApiErrorMessage(err, 'Unable to run dispatch analysis with Dispatch Agent.')
-      );
-      setAskErrorDiagnostics(err?.diagnostics || err?.details || null);
-      await refreshStatusAndHistory();
-    } finally {
-      setAsking(false);
-    }
-  };
-
   const suggestedQuestions =
     SUGGESTED_QUESTIONS_BY_ROLE[userRole] || SUGGESTED_QUESTIONS_BY_ROLE.CITIZEN;
 
@@ -631,20 +363,6 @@ export default function AiAssistantPanel({
       ),
     [agentsData.allAgents]
   );
-
-  const allRegisteredAgents = useMemo(() => {
-    if (Array.isArray(agentsData.allAgents) && agentsData.allAgents.length > 0) {
-      return agentsData.allAgents;
-    }
-    const list = [];
-    if (agentsData.generalAssistant) {
-      list.push(agentsData.generalAssistant);
-    }
-    if (Array.isArray(agentsData.specializedAgents)) {
-      list.push(...agentsData.specializedAgents);
-    }
-    return list;
-  }, [agentsData]);
 
   const activeValidationReport =
     latestTurn?.result?.validationReport ||
@@ -682,15 +400,6 @@ export default function AiAssistantPanel({
         activeValidationReport?.missingOrUnknownFields || []
       ),
     [activeValidationReport]
-  );
-
-  const totalDraftUnits = useMemo(
-    () =>
-      draftDeviceItems.reduce(
-        (sum, item) => sum + (Number(item?.quantity) > 0 ? Number(item.quantity) : 0),
-        0
-      ),
-    [draftDeviceItems]
   );
 
   if (initialLoading) {
@@ -759,7 +468,7 @@ export default function AiAssistantPanel({
               size="sm"
               onClick={() => {
                 loadAiWorkspace();
-                loadContextPickupsAndCategories();
+                loadCategoriesForIntake();
               }}
               disabled={initialLoading || asking}
             >
@@ -801,90 +510,92 @@ export default function AiAssistantPanel({
       )}
 
       {/* =====================================================================
-          B. AI SYSTEM OVERVIEW (5 Compact Metric Cards)
+          B. AI SYSTEM OVERVIEW (Shown for Operations/Admin — Hidden for Citizens)
           ===================================================================== */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-        <Card padding="p-4" className="flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-            <span className="font-medium">Operational Agents</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p className="text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
-              {operationalCount}
-            </p>
-            <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
-              General, Validation &amp; Dispatch
-            </p>
-          </div>
-        </Card>
+      {!isCitizen && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <Card padding="p-3.5" className="flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+              <span className="font-medium">Operational Agents</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            </div>
+            <div className="mt-1.5">
+              <p className="text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {operationalCount}
+              </p>
+              <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
+                Full 8-Agent Ecosystem Active
+              </p>
+            </div>
+          </Card>
 
-        <Card padding="p-4" className="flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-            <span className="font-medium">Planned Agents</span>
-            <Layers className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p className="text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
-              {plannedCount}
-            </p>
-            <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
-              Roadmap Phases 3–7
-            </p>
-          </div>
-        </Card>
+          <Card padding="p-3.5" className="flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+              <span className="font-medium">Planned Agents</span>
+              <Layers className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            </div>
+            <div className="mt-1.5">
+              <p className="text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                {plannedCount}
+              </p>
+              <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
+                {plannedCount === 0 ? 'All Agents Deployed' : 'Scheduled Rollout'}
+              </p>
+            </div>
+          </Card>
 
-        <Card padding="p-4" className="flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-            <span className="font-medium">Current AI Model</span>
-            <Cpu className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p
-              className="text-sm font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3] truncate"
-              title={currentModelName}
-            >
-              {currentModelName}
-            </p>
-            <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
-              Structured JSON Advisory
-            </p>
-          </div>
-        </Card>
+          <Card padding="p-3.5" className="flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+              <span className="font-medium">Current AI Model</span>
+              <Cpu className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
+            </div>
+            <div className="mt-1.5">
+              <p
+                className="text-sm font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3] truncate"
+                title={currentModelName}
+              >
+                {currentModelName}
+              </p>
+              <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
+                Structured JSON Advisory
+              </p>
+            </div>
+          </Card>
 
-        <Card padding="p-4" className="flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-            <span className="font-medium">AI System Status</span>
-            <ShieldCheck className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p className="text-sm font-bold text-[#123F46] dark:text-[#EAF3F3] truncate">
-              {isAiConfigured ? 'Operational' : 'Unconfigured'}
-            </p>
-            <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
-              {isAiConfigured ? 'Live Gemini SDK Active' : 'GEMINI_API_KEY Required'}
-            </p>
-          </div>
-        </Card>
+          <Card padding="p-3.5" className="flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+              <span className="font-medium">AI System Status</span>
+              <ShieldCheck className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
+            </div>
+            <div className="mt-1.5">
+              <p className="text-sm font-bold text-[#123F46] dark:text-[#EAF3F3] truncate">
+                {isAiConfigured ? 'Operational' : 'Unconfigured'}
+              </p>
+              <p className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
+                {isAiConfigured ? 'Live Gemini SDK Active' : 'GEMINI_API_KEY Required'}
+              </p>
+            </div>
+          </Card>
 
-        <Card padding="p-4" className="flex flex-col justify-between sm:col-span-2 lg:col-span-1">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-            <span className="font-medium">Conversation Storage</span>
-            <Database className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p className="text-sm font-bold text-[#123F46] dark:text-[#EAF3F3] truncate">
-              {isPersistentStorage ? 'PostgreSQL Persistent' : 'Session Memory'}
-            </p>
-            <p className="text-[11px] font-mono tabular-nums text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
-              {historyData.items.length} recent turn(s) loaded
-            </p>
-          </div>
-        </Card>
-      </div>
+          <Card padding="p-3.5" className="flex flex-col justify-between sm:col-span-2 lg:col-span-1">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
+              <span className="font-medium">Conversation Storage</span>
+              <Database className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0" />
+            </div>
+            <div className="mt-1.5">
+              <p className="text-sm font-bold text-[#123F46] dark:text-[#EAF3F3] truncate">
+                {isPersistentStorage ? 'PostgreSQL Persistent' : 'Session Memory'}
+              </p>
+              <p className="text-[11px] font-mono tabular-nums text-[#25343A]/65 dark:text-[#A9BEC0] mt-0.5 truncate">
+                {historyData.items.length} recent turn(s) loaded
+              </p>
+            </div>
+          </Card>
+        </div>
+      )}
 
       {/* =====================================================================
-          D. WORKSPACE NAVIGATION TABS (Overview | Agent Tools | Ask AI | History)
+          D. WORKSPACE NAVIGATION TABS (Platform Intelligence | Ask AI | History)
           ===================================================================== */}
       <div className="border-b border-[#E2EAE9] dark:border-[#30464C] flex flex-wrap items-center justify-between gap-3 pb-3">
         <div
@@ -906,23 +617,6 @@ export default function AiAssistantPanel({
             >
               <Sparkles className="w-4 h-4" />
               <span>AI Pickup Intake</span>
-            </button>
-          )}
-
-          {hasOperationalTools && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeWorkspaceTab === 'tools'}
-              onClick={() => setActiveWorkspaceTab('tools')}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeWorkspaceTab === 'tools'
-                  ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
-                  : 'bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C] dark:hover:border-[#54D6BE]'
-              }`}
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              <span>Agent Tools</span>
             </button>
           )}
 
@@ -948,7 +642,7 @@ export default function AiAssistantPanel({
             role="tab"
             aria-selected={activeWorkspaceTab === 'ask'}
             onClick={() => setActiveWorkspaceTab('ask')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeWorkspaceTab === 'ask'
                 ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
                 : 'bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C] dark:hover:border-[#54D6BE]'
@@ -961,24 +655,9 @@ export default function AiAssistantPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={activeWorkspaceTab === 'overview'}
-            onClick={() => setActiveWorkspaceTab('overview')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer ${
-              activeWorkspaceTab === 'overview'
-                ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
-                : 'bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C] dark:hover:border-[#54D6BE]'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>Agent Catalog ({allRegisteredAgents.length || 8})</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeWorkspaceTab === 'history'}
             onClick={() => setActiveWorkspaceTab('history')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeWorkspaceTab === 'history'
                 ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
                 : 'bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C] dark:hover:border-[#54D6BE]'
@@ -1015,8 +694,10 @@ export default function AiAssistantPanel({
         <CitizenAiPickupIntake
           categories={categories}
           isAiConfigured={isAiConfigured}
+          defaultCitizenPickupLocation={defaultCitizenPickupLocation}
+          savedUserAddress={savedUserAddress}
+          savedServiceArea={savedServiceArea}
           onPickupCreated={(res) => {
-            loadContextPickupsAndCategories();
             if (typeof onPickupCreated === 'function') {
               onPickupCreated(res);
             }
@@ -1063,584 +744,7 @@ export default function AiAssistantPanel({
       )}
 
       {/* =====================================================================
-          TAB 1: AGENT TOOLS WORKSPACE (Focused Operational Tools + Live Result)
-          ===================================================================== */}
-      {activeWorkspaceTab === 'tools' && hasOperationalTools && (
-        <div className="space-y-6">
-          {/* Operational Tool Selector Bar (when user has access to both Validation & Dispatch) */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white dark:bg-[#1B3037] border border-[#E2EAE9] dark:border-[#30464C] rounded-xl p-4">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#087F8C] dark:text-[#54D6BE]">
-                Focused Operational Agent Tool
-              </p>
-              <p className="text-xs text-[#25343A]/80 dark:text-[#A9BEC0]">
-                Select an operational Phase 2 agent to run deterministic + AI advisory evaluations.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {canUseValidationAgent && (
-                <button
-                  type="button"
-                  onClick={() => setActiveToolAgent('validation-agent')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                    activeToolAgent === 'validation-agent'
-                      ? 'bg-[#123F46] text-white border-[#123F46] dark:bg-[#54D6BE] dark:text-[#101B20] dark:border-[#54D6BE] font-semibold'
-                      : 'bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C]'
-                  }`}
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  <span>Validation Agent</span>
-                </button>
-              )}
-
-              {canUseDispatchRecommendation && (
-                <button
-                  type="button"
-                  onClick={() => setActiveToolAgent('dispatch-agent')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                    activeToolAgent === 'dispatch-agent'
-                      ? 'bg-[#123F46] text-white border-[#123F46] dark:bg-[#54D6BE] dark:text-[#101B20] dark:border-[#54D6BE] font-semibold'
-                      : 'bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C] hover:border-[#087F8C]'
-                  }`}
-                >
-                  <Truck className="w-3.5 h-3.5" />
-                  <span>Intelligent Dispatch Agent</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* -----------------------------------------------------------------
-              FOCUSED TOOL A: VALIDATION AGENT (CITIZEN & ADMIN)
-              ----------------------------------------------------------------- */}
-          {activeToolAgent === 'validation-agent' && canUseValidationAgent && (
-            <Card className="p-5 sm:p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-4 border-b border-[#E2EAE9] dark:border-[#30464C]">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#0D9488] dark:text-[#54D6BE]">
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>Operational · Phase 2 Pickup Validation Agent</span>
-                  </div>
-                  <h2 className="text-lg font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                    Pickup Request &amp; Multi-Device Pre-Submission Validator
-                  </h2>
-                  <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                    Validates structured multi-device tags, quantities, weight plausibility, pickup address, preferred date, GPS/service-area readiness, and duplicate anomalies.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setValidationMode('DRAFT_FORM')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                      validationMode === 'DRAFT_FORM'
-                        ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
-                        : 'bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C]'
-                    }`}
-                  >
-                    Pre-Validate Pickup Draft
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setValidationMode('EXISTING_PICKUP')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                      validationMode === 'EXISTING_PICKUP'
-                        ? 'bg-[#087F8C] text-white border-[#087F8C] dark:bg-[#19A7A0] dark:text-[#0B171B] dark:border-[#19A7A0] font-semibold'
-                        : 'bg-[#F1F8F7] dark:bg-[#16262C] text-[#123F46] dark:text-[#EAF3F3] border-[#E2EAE9] dark:border-[#30464C]'
-                    }`}
-                  >
-                    Validate Existing Request
-                  </button>
-                </div>
-              </div>
-
-              <form onSubmit={handleRunValidationTool} className="space-y-5">
-                {validationMode === 'EXISTING_PICKUP' ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="validation-pickup-selector"
-                        className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                      >
-                        Select Existing Pickup Request{' '}
-                        {pickupsLoading ? '(Loading...)' : `(${availablePickups.length} available)`}
-                      </label>
-                      <select
-                        id="validation-pickup-selector"
-                        value={selectedValidationPickupCode}
-                        onChange={(e) => {
-                          setSelectedValidationPickupCode(e.target.value);
-                          setValidationRequestCode(e.target.value);
-                        }}
-                        disabled={asking}
-                        className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C] dark:focus:border-[#54D6BE]"
-                      >
-                        <option value="">
-                          Latest Authorized Pickup Request (Auto-Select)
-                        </option>
-                        {availablePickups.map((p) => (
-                          <option key={p.id || p.requestCode} value={p.requestCode}>
-                            {p.requestCode} — {p.status} · Area: {p.serviceArea || 'Not Specified'} ·{' '}
-                            {p.preferredPickupDate || 'Date N/A'} · {p.estimatedWeightKg} kg (
-                            {p.itemsSummary
-                              ? p.itemsSummary.slice(0, 36)
-                              : 'Structured Devices'}
-                            )
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="validation-request-code"
-                        className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                      >
-                        Or Enter Request Code Manually
-                      </label>
-                      <input
-                        id="validation-request-code"
-                        type="text"
-                        value={validationRequestCode}
-                        onChange={(e) => setValidationRequestCode(e.target.value)}
-                        disabled={asking}
-                        placeholder="e.g. REQ-2026-0001 (or leave blank for latest)"
-                        className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C] dark:focus:border-[#54D6BE]"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-5">
-                    {/* Pre-Submission Draft vs Persisted Pickup Notice */}
-                    <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-100">
-                      <Info className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
-                      <div>
-                        <strong className="font-semibold text-amber-800 dark:text-amber-300">
-                          Pre-Submission Draft Mode (In-Memory Only):
-                        </strong>{' '}
-                        Validating a draft here checks your form inputs before submission and does{' '}
-                        <strong className="font-semibold">not</strong> create or update a pickup request in PostgreSQL. To test an actual pickup request in the Admin Dispatch Agent, submit or edit the pickup request via the Citizen Portal (with Service Area such as{' '}
-                        <span className="font-mono font-semibold">LPU</span>), or switch to{' '}
-                        <strong className="font-semibold">Validate Existing Request</strong>.
-                      </div>
-                    </div>
-
-                    {/* Structured Multi-Device Tag Input (Part 3.2) */}
-                    <div className="p-4 rounded-xl bg-[#F1F8F7]/60 dark:bg-[#16262C]/60 border border-[#E2EAE9] dark:border-[#30464C] space-y-3">
-                      <DeviceTagInput
-                        id="ai-validation-device-tag-input"
-                        label="Electronic Devices & Quantities (Structured Multi-Device Tags)"
-                        devices={draftDeviceItems}
-                        onChange={(nextDevices) => {
-                          setDraftDeviceItems(nextDevices);
-                          if (draftFormErrors.deviceItems) {
-                            setDraftFormErrors((prev) => ({ ...prev, deviceItems: null }));
-                          }
-                        }}
-                        error={draftFormErrors.deviceItems}
-                        required
-                      />
-
-                      {/* Readable Summary & Quick Sample Presets */}
-                      <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
-                        <div className="text-[#25343A]/75 dark:text-[#A9BEC0]">
-                          <span className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                            Structured Summary:
-                          </span>{' '}
-                          {draftDeviceItems.length > 0 ? (
-                            <span className="font-mono">
-                              {formatDeviceItemsSummary(draftDeviceItems)} ({totalDraftUnits} total unit
-                              {totalDraftUnits === 1 ? '' : 's'})
-                            </span>
-                          ) : (
-                            <span className="text-amber-700 dark:text-amber-300">
-                              No devices added yet
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraftDeviceItems([
-                                { name: 'Laptop', quantity: 2 },
-                                { name: 'Adapter', quantity: 1 },
-                                { name: 'Monitor', quantity: 1 },
-                              ]);
-                              setDraftFormErrors((prev) => ({ ...prev, deviceItems: null }));
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1B3037] text-[#123F46] dark:text-[#EAF3F3] hover:border-[#087F8C] cursor-pointer"
-                          >
-                            Reset Standard Sample
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraftDeviceItems([]);
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1B3037] text-[#25343A]/75 dark:text-[#A9BEC0] hover:border-red-400 cursor-pointer"
-                          >
-                            Clear Devices
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Pickup Address, Preferred Date, Weight & Category (Part 3.3) */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                      <div className="md:col-span-6">
-                        <label
-                          htmlFor="draft-pickup-address"
-                          className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                        >
-                          Pickup Street Address <span className="text-[#087F8C] dark:text-[#54D6BE]">*</span>
-                        </label>
-                        <div className="relative">
-                          <input
-                            id="draft-pickup-address"
-                            type="text"
-                            value={draftPickupAddress}
-                            onChange={(e) => {
-                              setDraftPickupAddress(e.target.value);
-                              if (draftFormErrors.pickupAddress) {
-                                setDraftFormErrors((prev) => ({ ...prev, pickupAddress: null }));
-                              }
-                            }}
-                            disabled={asking}
-                            placeholder="Enter full street address, landmark, city & PIN (min 10 chars)"
-                            className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none ${
-                              draftFormErrors.pickupAddress
-                                ? 'border-red-600 dark:border-red-400'
-                                : 'border-[#E2EAE9] dark:border-[#30464C] focus:border-[#087F8C] dark:focus:border-[#54D6BE]'
-                            }`}
-                          />
-                        </div>
-                        {draftFormErrors.pickupAddress && (
-                          <p className="mt-1 text-xs text-red-700 dark:text-red-400 font-medium">
-                            {draftFormErrors.pickupAddress}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label
-                          htmlFor="draft-preferred-date"
-                          className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                        >
-                          Preferred Pickup Date <span className="text-[#087F8C] dark:text-[#54D6BE]">*</span>
-                        </label>
-                        <input
-                          id="draft-preferred-date"
-                          type="date"
-                          value={draftPreferredDate}
-                          onChange={(e) => {
-                            setDraftPreferredDate(e.target.value);
-                            if (draftFormErrors.preferredPickupDate) {
-                              setDraftFormErrors((prev) => ({
-                                ...prev,
-                                preferredPickupDate: null,
-                              }));
-                            }
-                          }}
-                          disabled={asking}
-                          className={`w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-lg border bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none ${
-                            draftFormErrors.preferredPickupDate
-                              ? 'border-red-600 dark:border-red-400'
-                              : 'border-[#E2EAE9] dark:border-[#30464C] focus:border-[#087F8C] dark:focus:border-[#54D6BE]'
-                          }`}
-                        />
-                        {draftFormErrors.preferredPickupDate && (
-                          <p className="mt-1 text-xs text-red-700 dark:text-red-400 font-medium">
-                            {draftFormErrors.preferredPickupDate}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label
-                          htmlFor="draft-estimated-weight"
-                          className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                        >
-                          Estimated Weight (kg) <span className="text-[#087F8C] dark:text-[#54D6BE]">*</span>
-                        </label>
-                        <input
-                          id="draft-estimated-weight"
-                          type="number"
-                          step="0.1"
-                          min="0"
-                          max="5000"
-                          value={draftEstimatedWeightKg}
-                          onChange={(e) => {
-                            setDraftEstimatedWeightKg(e.target.value);
-                            if (draftFormErrors.estimatedWeightKg) {
-                              setDraftFormErrors((prev) => ({
-                                ...prev,
-                                estimatedWeightKg: null,
-                              }));
-                            }
-                          }}
-                          disabled={asking}
-                          placeholder="e.g. 4.5"
-                          className={`w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-lg border bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none ${
-                            draftFormErrors.estimatedWeightKg
-                              ? 'border-red-600 dark:border-red-400'
-                              : 'border-[#E2EAE9] dark:border-[#30464C] focus:border-[#087F8C] dark:focus:border-[#54D6BE]'
-                          }`}
-                        />
-                        {draftFormErrors.estimatedWeightKg && (
-                          <p className="mt-1 text-xs text-red-700 dark:text-red-400 font-medium">
-                            {draftFormErrors.estimatedWeightKg}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Service Area, Category & Optional GPS Coordinates (Part 3.4) */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 pt-1">
-                      <div className="md:col-span-4">
-                        <label
-                          htmlFor="draft-category-select"
-                          className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                        >
-                          E-Waste Category
-                        </label>
-                        <select
-                          id="draft-category-select"
-                          value={draftCategoryName}
-                          onChange={(e) => setDraftCategoryName(e.target.value)}
-                          disabled={asking}
-                          className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C]"
-                        >
-                          {categories.length > 0 ? (
-                            categories.map((c) => (
-                              <option key={c.id || c.name} value={c.name}>
-                                {c.name}
-                              </option>
-                            ))
-                          ) : (
-                            <>
-                              <option value="IT & Telecom Equipment">IT &amp; Telecom Equipment</option>
-                              <option value="Consumer Electronics">Consumer Electronics</option>
-                              <option value="Large Household Appliances">Large Household Appliances</option>
-                              <option value="Batteries & Accessories">Batteries &amp; Accessories</option>
-                            </>
-                          )}
-                        </select>
-                      </div>
-
-                      <div className="md:col-span-4">
-                        <label
-                          htmlFor="draft-service-area"
-                          className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                        >
-                          Service Area (Dispatch Fallback)
-                        </label>
-                        <input
-                          id="draft-service-area"
-                          type="text"
-                          value={draftServiceArea}
-                          onChange={(e) => setDraftServiceArea(e.target.value)}
-                          disabled={asking}
-                          placeholder="e.g. LPU or Bengaluru South"
-                          className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C]"
-                        />
-                      </div>
-
-                      <div className="md:col-span-4">
-                        <div className="flex items-center justify-between mb-1.5">
-                          <label
-                            htmlFor="draft-gps-lat"
-                            className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3]"
-                          >
-                            Optional GPS Coordinates
-                          </label>
-                          <button
-                            type="button"
-                            onClick={handleUseCurrentGps}
-                            disabled={locatingGps || asking}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#087F8C] dark:text-[#54D6BE] hover:underline cursor-pointer"
-                          >
-                            <MapPin className="w-3 h-3" />
-                            <span>{locatingGps ? 'Locating...' : 'Use Current GPS'}</span>
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            id="draft-gps-lat"
-                            type="text"
-                            value={draftLatitude}
-                            onChange={(e) => setDraftLatitude(e.target.value)}
-                            disabled={asking}
-                            placeholder="Lat (e.g. 12.9352)"
-                            className="w-full px-2.5 py-2.5 text-xs font-mono tabular-nums rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3]"
-                          />
-                          <input
-                            id="draft-gps-lng"
-                            type="text"
-                            value={draftLongitude}
-                            onChange={(e) => setDraftLongitude(e.target.value)}
-                            disabled={asking}
-                            placeholder="Lng (e.g. 77.6245)"
-                            className="w-full px-2.5 py-2.5 text-xs font-mono tabular-nums rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* GPS & Service Area Explanation Banner (Part 3.4) */}
-                    <div className="p-3 rounded-lg bg-[#F1F8F7] dark:bg-[#16262C] border border-[#E2EAE9] dark:border-[#30464C] flex items-start gap-2.5 text-xs text-[#25343A]/85 dark:text-[#A9BEC0]">
-                      <Info className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE] shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                          Geographic Dispatch &amp; Service-Area Fallback Policy
-                        </p>
-                        <p>
-                          Stage 9 automatic dispatch uses GPS coordinates (Haversine distance within partner service radius) as primary matching and falls back to a valid{' '}
-                          <strong className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                            Service Area
-                          </strong>{' '}
-                          match when GPS coordinates are omitted. Omitting GPS coordinates never marks a pickup request INVALID when service-area fallback is supported.
-                        </p>
-                        {gpsNotice && (
-                          <p className="text-[#087F8C] dark:text-[#54D6BE] font-medium pt-0.5">
-                            {gpsNotice}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <span className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Advisory evaluation only — does not submit, approve, reject, or modify pickup records.
-                  </span>
-                  <Button type="submit" variant="primary" size="sm" disabled={asking}>
-                    {asking ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Running Validation Agent...</span>
-                      </>
-                    ) : (
-                      <>
-                        <ClipboardCheck className="w-4 h-4" />
-                        <span>
-                          {validationMode === 'DRAFT_FORM'
-                            ? 'Validate Pickup Draft'
-                            : 'Validate Pickup Request'}
-                        </span>
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
-            </Card>
-          )}
-
-          {/* -----------------------------------------------------------------
-              FOCUSED TOOL B: INTELLIGENT DISPATCH AGENT (ADMIN)
-              ----------------------------------------------------------------- */}
-          {activeToolAgent === 'dispatch-agent' && canUseDispatchRecommendation && (
-            <Card className="p-5 sm:p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-4 border-b border-[#E2EAE9] dark:border-[#30464C]">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#0D9488] dark:text-[#54D6BE]">
-                    <Truck className="w-4 h-4" />
-                    <span>Operational · Phase 2 Intelligent Dispatch Agent</span>
-                  </div>
-                  <h2 className="text-lg font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                    Admin Dispatch Recommendation &amp; Partner Fleet Analyzer
-                  </h2>
-                  <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                    Evaluates real collection partner availability, deterministic Haversine distance, service radius limits, and active workload capacity against Stage 9 rules.
-                  </p>
-                </div>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-[#087F8C]/30 dark:border-[#54D6BE]/30 bg-[#F1F8F7] dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#54D6BE] shrink-0">
-                  AI Recommendation — Not an Actual Assignment
-                </span>
-              </div>
-
-              <form onSubmit={handleRunDispatchTool} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label
-                      htmlFor="dispatch-pickup-selector"
-                      className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                    >
-                      Select Pickup Request to Analyze{' '}
-                      {pickupsLoading ? '(Loading...)' : `(${availablePickups.length} loaded)`}
-                    </label>
-                    <select
-                      id="dispatch-pickup-selector"
-                      value={selectedDispatchPickupCode}
-                      onChange={(e) => {
-                        setSelectedDispatchPickupCode(e.target.value);
-                        setDispatchRequestCode(e.target.value);
-                      }}
-                      disabled={asking}
-                      className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C]"
-                    >
-                      <option value="">
-                        Latest Active / Unrecycled Pickup Request (Auto-Select)
-                      </option>
-                      {availablePickups.map((p) => (
-                        <option key={p.id || p.requestCode} value={p.requestCode}>
-                          {p.requestCode} — {p.status} · Area: {p.serviceArea || 'Not Specified'} ·{' '}
-                          {p.preferredPickupDate || 'Date N/A'} ·{' '}
-                          {p.pickupAddress ? p.pickupAddress.slice(0, 32) : 'Address N/A'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="dispatch-request-code"
-                      className="block text-xs font-medium text-[#123F46] dark:text-[#EAF3F3] mb-1.5"
-                    >
-                      Or Enter Request Code Manually
-                    </label>
-                    <input
-                      id="dispatch-request-code"
-                      type="text"
-                      value={dispatchRequestCode}
-                      onChange={(e) => setDispatchRequestCode(e.target.value)}
-                      disabled={asking}
-                      placeholder="e.g. REQ-2026-0001 (or leave empty for latest)"
-                      className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] focus:outline-none focus:border-[#087F8C]"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <span className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                    Stage 9 dispatch engine remains authoritative. No database assignment records are created or modified.
-                  </span>
-                  <Button type="submit" variant="primary" size="sm" disabled={asking}>
-                    {asking ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Analyzing Partner Fleet...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Truck className="w-4 h-4" />
-                        <span>Analyze Dispatch</span>
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
-            </Card>
-          )}
-        </div>
-      )}
-
-      {/* =====================================================================
-          TAB 2: ASK AI CONVERSATION WORKSPACE
+          ASK AI CONVERSATION WORKSPACE
           ===================================================================== */}
       {activeWorkspaceTab === 'ask' && (
         <Card className="p-5 sm:p-6 space-y-5">
@@ -1755,10 +859,10 @@ export default function AiAssistantPanel({
       )}
 
       {/* =====================================================================
-          SHARED LIVE AI RESPONSE, VALIDATION ASSESSMENT & DISPATCH RECOMMENDATION
-          (Displayed in 'tools' and 'ask' tabs whenever a turn has been executed)
+          LIVE AI RESPONSE, VALIDATION ASSESSMENT & DISPATCH RECOMMENDATION
+          (Displayed in 'ask' tab whenever a turn has been executed)
           ===================================================================== */}
-      {(activeWorkspaceTab === 'tools' || activeWorkspaceTab === 'ask') &&
+      {activeWorkspaceTab === 'ask' &&
         latestTurn &&
         latestTurn.result && (
           <div className="space-y-6">
@@ -2498,196 +1602,7 @@ export default function AiAssistantPanel({
         )}
 
       {/* =====================================================================
-          TAB 3: C. AGENT WORKSPACE (3 Operational Agents + 5 Planned Agents)
-          ===================================================================== */}
-      {activeWorkspaceTab === 'overview' && (
-        <div className="space-y-6">
-          {/* Section 1: Operational Agents (3) */}
-          <div className="space-y-3.5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                  Operational AI Agents ({operationalCount})
-                </h2>
-                <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                  Active Phase 1 &amp; Phase 2 agents with live deterministic context providers and structured Gemini synthesis.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {allRegisteredAgents
-                .filter((a) => a.operationalStatus === 'OPERATIONAL' && a.enabled)
-                .map((agent) => {
-                  const IconComp = AGENT_ICON_MAP[agent.id] || Bot;
-                  const canAccess = Boolean(agent.accessibleToCurrentRole);
-
-                  return (
-                    <Card
-                      key={agent.id}
-                      className="p-5 flex flex-col justify-between space-y-4 border-[#087F8C]/40 dark:border-[#54D6BE]/40"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Operational · Phase {agent.phase}</span>
-                          </span>
-                          <span className="text-[11px] font-mono text-[#25343A]/65 dark:text-[#A9BEC0]">
-                            {agent.category}
-                          </span>
-                        </div>
-
-                        <div className="flex items-start gap-3">
-                          <div className="p-2.5 rounded-lg bg-[#F1F8F7] dark:bg-[#16262C] border border-[#E2EAE9] dark:border-[#30464C] text-[#087F8C] dark:text-[#54D6BE] shrink-0">
-                            <IconComp className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <h3 className="text-base font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                              {agent.name}
-                            </h3>
-                            <p className="text-xs text-[#25343A]/80 dark:text-[#A9BEC0] mt-1 leading-relaxed">
-                              {agent.description}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] space-y-1.5">
-                          <p className="text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                            Main Capabilities
-                          </p>
-                          <ul className="list-disc list-inside space-y-1 text-xs text-[#25343A]/80 dark:text-[#A9BEC0]">
-                            {(agent.capabilities || []).map((cap, idx) => (
-                              <li key={idx}>{cap}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
-                          Roles: {(agent.allowedRoles || []).join(', ')}
-                        </span>
-
-                        {canAccess ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (agent.id === 'validation-agent' && canUseValidationAgent) {
-                                setActiveToolAgent('validation-agent');
-                                setActiveWorkspaceTab('tools');
-                              } else if (
-                                agent.id === 'dispatch-agent' &&
-                                canUseDispatchRecommendation
-                              ) {
-                                setActiveToolAgent('dispatch-agent');
-                                setActiveWorkspaceTab('tools');
-                              } else {
-                                setSelectedAgentId(agent.id);
-                                setActiveWorkspaceTab('ask');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 font-semibold text-[#087F8C] dark:text-[#54D6BE] hover:underline cursor-pointer"
-                          >
-                            <span>
-                              {agent.id === 'validation-agent'
-                                ? 'Open Validation Tool'
-                                : agent.id === 'dispatch-agent'
-                                  ? 'Open Dispatch Analyzer'
-                                  : 'Open Assistant'}
-                            </span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          </button>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#25343A]/55 dark:text-[#A9BEC0]/65">
-                            <Lock className="w-3 h-3" />
-                            <span>Role Restricted</span>
-                          </span>
-                        )}
-                      </div>
-                    </Card>
-                  );
-                })}
-            </div>
-          </div>
-
-          {/* Section 2: Planned Agents (5) — Visually Distinct & Non-Interactive */}
-          <div className="space-y-3.5">
-            <div>
-              <h2 className="text-base font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                Planned Domain Agents ({plannedCount} — Roadmap Phases 3–7)
-              </h2>
-              <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                Registered in the EcoTrack AI Orchestrator catalog for future phases. These agents are not yet operational and cannot execute live tools.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {allRegisteredAgents
-                .filter((a) => a.operationalStatus !== 'OPERATIONAL' || !a.enabled)
-                .map((agent) => {
-                  const IconComp = AGENT_ICON_MAP[agent.id] || Clock;
-
-                  return (
-                    <Card
-                      key={agent.id}
-                      className="p-5 flex flex-col justify-between space-y-4 bg-[#F1F8F7]/40 dark:bg-[#16262C]/60 border-dashed border-[#E2EAE9] dark:border-[#30464C]"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 text-xs font-medium text-amber-800 dark:text-amber-300">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>Planned · Phase {agent.phase}</span>
-                          </span>
-                          <span className="text-[11px] font-mono text-[#25343A]/60 dark:text-[#A9BEC0]">
-                            {agent.category}
-                          </span>
-                        </div>
-
-                        <div className="flex items-start gap-3">
-                          <div className="p-2.5 rounded-lg bg-white/80 dark:bg-[#1B3037] border border-[#E2EAE9] dark:border-[#30464C] text-[#25343A]/60 dark:text-[#A9BEC0] shrink-0">
-                            <IconComp className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <h3 className="text-base font-bold text-[#123F46] dark:text-[#EAF3F3]">
-                              {agent.name}
-                            </h3>
-                            <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0] mt-1 leading-relaxed">
-                              {agent.description}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] space-y-1.5">
-                          <p className="text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                            Planned Roadmap Capabilities
-                          </p>
-                          <ul className="list-disc list-inside space-y-1 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                            {(agent.capabilities || []).map((cap, idx) => (
-                              <li key={idx}>{cap}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#25343A]/60 dark:text-[#A9BEC0]">
-                        <span className="font-mono">
-                          Target Roles: {(agent.allowedRoles || []).join(', ')}
-                        </span>
-                        <span className="font-mono font-medium text-amber-700 dark:text-amber-300">
-                          Scheduled for Phase {agent.phase}
-                        </span>
-                      </div>
-                    </Card>
-                  );
-                })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          TAB 4: F. CONVERSATION HISTORY PANEL
+          CONVERSATION HISTORY PANEL
           ===================================================================== */}
       {activeWorkspaceTab === 'history' && (
         <Card className="p-5 sm:p-6 space-y-4">
@@ -2724,15 +1639,15 @@ export default function AiAssistantPanel({
                   No AI conversations recorded yet
                 </p>
                 <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">
-                  Run an operational agent tool or ask a question in the Ask AI tab to record your first interaction.
+                  Ask a question in the Ask AI tab to record your first interaction.
                 </p>
               </div>
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setActiveWorkspaceTab(hasOperationalTools ? 'tools' : 'ask')}
+                onClick={() => setActiveWorkspaceTab('ask')}
               >
-                <span>Go to {hasOperationalTools ? 'Agent Tools' : 'Ask AI'}</span>
+                <span>Go to Ask AI</span>
               </Button>
             </div>
           ) : (

@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from '../lib/apiClient';
+import { apiGet, apiPost, apiPatch } from '../lib/apiClient';
 
 /**
  * POST /api/v1/auth/register
@@ -51,6 +51,51 @@ export function fetchCurrentUserProfile({ signal } = {}) {
     signal,
     suppressUnauthorizedHandler: true,
   });
+}
+
+/**
+ * PATCH /api/v1/auth/me
+ * Updates editable self-profile fields (fullName, phone, defaultAddress, serviceArea, optional GPS).
+ */
+export function updateCurrentUserProfile({
+  fullName,
+  phone,
+  defaultAddress,
+  serviceArea,
+  latitude,
+  longitude,
+}) {
+  const payload = {};
+  if (fullName !== undefined) payload.fullName = fullName.trim();
+  if (phone !== undefined) payload.phone = phone === null ? null : phone.trim() || null;
+  if (defaultAddress !== undefined) {
+    payload.defaultAddress =
+      defaultAddress === null ? null : defaultAddress.trim() || null;
+  }
+  if (serviceArea !== undefined) {
+    payload.serviceArea = serviceArea === null ? null : serviceArea.trim() || null;
+  }
+  if (latitude !== undefined || longitude !== undefined) {
+    if (
+      (latitude === null || latitude === '') &&
+      (longitude === null || longitude === '')
+    ) {
+      payload.latitude = null;
+      payload.longitude = null;
+    } else if (latitude !== '' && longitude !== '') {
+      payload.latitude = Number(latitude);
+      payload.longitude = Number(longitude);
+    }
+  }
+  return apiPatch('/auth/me', payload);
+}
+
+/**
+ * GET /api/v1/settings/default-locations
+ * Fetches Admin-configurable suggested default locations for authenticated workspaces.
+ */
+export function fetchDefaultLocationSettings({ signal } = {}) {
+  return apiGet('/settings/default-locations', { auth: true, signal });
 }
 
 /**

@@ -99,7 +99,6 @@ router.get('/db', async (_req, res) => {
  * Safe Gemini AI configuration health endpoint (never exposes secrets or keys).
  */
 router.get('/ai', async (req, res) => {
-  const config = defaultGeminiClient.getConfigurationStatus();
   let recentHistoryStats = [];
   let sampleUser = null;
 

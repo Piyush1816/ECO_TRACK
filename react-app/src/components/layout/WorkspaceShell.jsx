@@ -128,7 +128,7 @@ export default function WorkspaceShell({
       {/* Right Workspace Main Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Workspace Header */}
-        <header className="bg-white dark:bg-[#16262C] border-b border-[#E2EAE9] dark:border-[#30464C] px-6 py-4 flex items-center justify-between gap-4 transition-colors duration-150">
+        <header className="bg-white dark:bg-[#16262C] border-b border-[#E2EAE9] dark:border-[#30464C] px-4 sm:px-6 py-3 flex items-center justify-between gap-3 transition-colors duration-150">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -142,14 +142,14 @@ export default function WorkspaceShell({
               <div className="flex items-center gap-2 text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">
                 <span>{portalName}</span>
                 <span aria-hidden="true">/</span>
-                <span className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                <span className="font-semibold text-[#123F46] dark:text-[#EAF3F3] truncate">
                   {activeNavLabel}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <NotificationMenu />
             <ThemeToggle />
             {headerActions}
@@ -157,7 +157,7 @@ export default function WorkspaceShell({
         </header>
 
         {/* Main Scrollable Content */}
-        <main className="flex-1 p-6 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-4">
           {children}
         </main>
       </div>

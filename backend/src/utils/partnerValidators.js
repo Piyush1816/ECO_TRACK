@@ -7,6 +7,7 @@ import {
   parseValidWeightKg,
   isValidIsoDate,
   isValidTextLength,
+  isValidFullName,
   parsePositiveInt,
   findForbiddenFields,
 } from './validators.js';
@@ -321,6 +322,157 @@ export function validatePartnerLocationPayload(rawBody) {
       statusCode: 400,
       error: 'Validation failed.',
       details: validationErrors,
+    };
+  }
+
+  return { ok: true, data };
+}
+
+export const FORBIDDEN_PARTNER_PROFILE_FIELDS = Object.freeze([
+  'id',
+  'userId',
+  'user_id',
+  'partnerId',
+  'partner_id',
+  'email',
+  'role',
+  'userRole',
+  'user_role',
+  'isActive',
+  'is_active',
+  'password',
+  'passwordHash',
+  'password_hash',
+  'maxActiveJobs',
+  'max_active_jobs',
+  'availabilityStatus',
+  'availability_status',
+  'permissions',
+]);
+
+/**
+ * Validates PATCH /api/v1/partner/profile request body.
+ * Allows editing fullName, phone, defaultAddress (base location), serviceArea,
+ * serviceRadiusKm, and optional real GPS coordinates (or clearing them with null).
+ * Strictly blocks Admin-controlled fields (maxActiveJobs, isActive, role, email).
+ */
+export function validatePartnerProfilePayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, FORBIDDEN_PARTNER_PROFILE_FIELDS);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Protected partner identity and Admin-controlled limits (email, role, active eligibility, maxActiveJobs, or availability) cannot be edited here.',
+      details: { restrictedFields },
+    };
+  }
+
+  const validationErrors = {};
+  const data = {};
+
+  if (Object.prototype.hasOwnProperty.call(body, 'fullName')) {
+    if (!isValidFullName(body.fullName)) {
+      validationErrors.fullName = 'Full name must be between 2 and 120 characters.';
+    } else {
+      data.fullName = body.fullName.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'phone')) {
+    if (
+      body.phone !== null &&
+      (typeof body.phone !== 'string' || body.phone.trim().length > 32)
+    ) {
+      validationErrors.phone = 'Phone must be a text string of at most 32 characters.';
+    } else {
+      data.phone =
+        body.phone === null || body.phone.trim() === '' ? null : body.phone.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'defaultAddress')) {
+    if (
+      body.defaultAddress !== null &&
+      (typeof body.defaultAddress !== 'string' || body.defaultAddress.trim().length > 500)
+    ) {
+      validationErrors.defaultAddress =
+        'Base location address must be a text string of at most 500 characters.';
+    } else {
+      data.defaultAddress =
+        body.defaultAddress === null || body.defaultAddress.trim() === ''
+          ? null
+          : body.defaultAddress.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'serviceArea')) {
+    if (
+      body.serviceArea !== null &&
+      (typeof body.serviceArea !== 'string' || body.serviceArea.trim().length > 120)
+    ) {
+      validationErrors.serviceArea =
+        'serviceArea must be null or a string of at most 120 characters.';
+    } else {
+      data.serviceArea =
+        body.serviceArea === null || body.serviceArea.trim() === ''
+          ? null
+          : body.serviceArea.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'serviceRadiusKm')) {
+    const radius = Number(body.serviceRadiusKm);
+    if (!Number.isFinite(radius) || radius <= 0 || radius > 500) {
+      validationErrors.serviceRadiusKm =
+        'serviceRadiusKm must be a number between 1 and 500 km.';
+    } else {
+      data.serviceRadiusKm = Number(radius.toFixed(2));
+    }
+  }
+
+  const hasCoords =
+    Object.prototype.hasOwnProperty.call(body, 'latitude') ||
+    Object.prototype.hasOwnProperty.call(body, 'longitude');
+
+  if (hasCoords) {
+    if (
+      (body.latitude === null || body.latitude === '') &&
+      (body.longitude === null || body.longitude === '')
+    ) {
+      data.latitude = null;
+      data.longitude = null;
+    } else {
+      const coordCheck = validateCoordinatePair(body.latitude, body.longitude, {
+        required: false,
+        fieldPrefix: 'Partner',
+      });
+      if (coordCheck.errors.length > 0) {
+        validationErrors.location = coordCheck.errors.join(' ');
+      } else {
+        data.latitude = coordCheck.latitude;
+        data.longitude = coordCheck.longitude;
+      }
+    }
+  }
+
+  if (Object.keys(validationErrors).length > 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Validation failed.',
+      details: validationErrors,
+    };
+  }
+
+  if (Object.keys(data).length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Provide at least one editable partner profile field to update.',
     };
   }
 

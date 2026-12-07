@@ -16,7 +16,13 @@ import {
   createReplacementBatchFromAuthorization,
 } from '../services/batchRecoveryService.js';
 import { DELIVERY_STATUSES } from '../utils/constants.js';
-import { isValidUuid, isValidTextLength, parseValidWeightKg } from '../utils/validators.js';
+import {
+  isValidUuid,
+  isValidTextLength,
+  isValidFullName,
+  parseValidWeightKg,
+  findForbiddenFields,
+} from '../utils/validators.js';
 import { validateCoordinatePair } from '../utils/geo.js';
 import {
   validateCreateRecyclingBatchPayload,
@@ -277,52 +283,113 @@ export async function getFacilityProfile(req, res, next) {
   }
 }
 
-export async function patchFacilityProfile(req, res, next) {
-  try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const errors = {};
-    const updates = {};
+export const FORBIDDEN_RECYCLER_PROFILE_FIELDS = Object.freeze([
+  'id',
+  'userId',
+  'user_id',
+  'recyclerId',
+  'recycler_id',
+  'email',
+  'role',
+  'userRole',
+  'user_role',
+  'isActive',
+  'is_active',
+  'password',
+  'passwordHash',
+  'password_hash',
+  'maxActiveJobs',
+  'max_active_jobs',
+  'availabilityStatus',
+  'availability_status',
+  'permissions',
+]);
 
-    if (Object.prototype.hasOwnProperty.call(body, 'facilityName')) {
-      if (!isValidTextLength(body.facilityName, 2, 160)) {
-        errors.facilityName = 'facilityName must be between 2 and 160 characters.';
-      } else {
-        updates.facilityName = body.facilityName.trim();
-      }
+export function validateRecyclerFacilityProfilePayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, FORBIDDEN_RECYCLER_PROFILE_FIELDS);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Protected account identity and authorization fields (email, role, active status, ID) cannot be modified from facility profile settings.',
+      details: { restrictedFields },
+    };
+  }
+
+  const errors = {};
+  const updates = {};
+
+  if (Object.prototype.hasOwnProperty.call(body, 'fullName')) {
+    if (!isValidFullName(body.fullName)) {
+      errors.fullName = 'Contact full name must be between 2 and 120 characters.';
+    } else {
+      updates.fullName = body.fullName.trim();
     }
+  }
 
-    if (Object.prototype.hasOwnProperty.call(body, 'facilityAddress')) {
-      if (
-        body.facilityAddress !== null &&
-        (typeof body.facilityAddress !== 'string' || body.facilityAddress.trim().length > 500)
-      ) {
-        errors.facilityAddress = 'facilityAddress must be null or at most 500 characters.';
-      } else {
-        updates.facilityAddress =
-          body.facilityAddress === null || body.facilityAddress.trim() === ''
-            ? null
-            : body.facilityAddress.trim();
-      }
-    }
-
-    if (Object.prototype.hasOwnProperty.call(body, 'serviceArea')) {
-      if (
-        body.serviceArea !== null &&
-        (typeof body.serviceArea !== 'string' || body.serviceArea.trim().length > 120)
-      ) {
-        errors.serviceArea = 'serviceArea must be null or at most 120 characters.';
-      } else {
-        updates.serviceArea =
-          body.serviceArea === null || body.serviceArea.trim() === ''
-            ? null
-            : body.serviceArea.trim();
-      }
-    }
-
+  if (Object.prototype.hasOwnProperty.call(body, 'phone')) {
     if (
-      Object.prototype.hasOwnProperty.call(body, 'latitude') ||
-      Object.prototype.hasOwnProperty.call(body, 'longitude')
+      body.phone !== null &&
+      (typeof body.phone !== 'string' || body.phone.trim().length > 32)
     ) {
+      errors.phone = 'Contact phone must be a text string of at most 32 characters.';
+    } else {
+      updates.phone =
+        body.phone === null || body.phone.trim() === '' ? null : body.phone.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'facilityName')) {
+    if (!isValidTextLength(body.facilityName, 2, 160)) {
+      errors.facilityName = 'facilityName must be between 2 and 160 characters.';
+    } else {
+      updates.facilityName = body.facilityName.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'facilityAddress')) {
+    if (
+      body.facilityAddress !== null &&
+      (typeof body.facilityAddress !== 'string' || body.facilityAddress.trim().length > 500)
+    ) {
+      errors.facilityAddress = 'facilityAddress must be null or at most 500 characters.';
+    } else {
+      updates.facilityAddress =
+        body.facilityAddress === null || body.facilityAddress.trim() === ''
+          ? null
+          : body.facilityAddress.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'serviceArea')) {
+    if (
+      body.serviceArea !== null &&
+      (typeof body.serviceArea !== 'string' || body.serviceArea.trim().length > 120)
+    ) {
+      errors.serviceArea = 'serviceArea must be null or at most 120 characters.';
+    } else {
+      updates.serviceArea =
+        body.serviceArea === null || body.serviceArea.trim() === ''
+          ? null
+          : body.serviceArea.trim();
+    }
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(body, 'latitude') ||
+    Object.prototype.hasOwnProperty.call(body, 'longitude')
+  ) {
+    if (
+      (body.latitude === null || body.latitude === '') &&
+      (body.longitude === null || body.longitude === '')
+    ) {
+      updates.latitude = null;
+      updates.longitude = null;
+    } else {
       const coordCheck = validateCoordinatePair(body.latitude, body.longitude, {
         required: false,
         fieldPrefix: 'Facility',
@@ -334,14 +401,36 @@ export async function patchFacilityProfile(req, res, next) {
         updates.longitude = coordCheck.longitude;
       }
     }
+  }
 
-    if (Object.keys(errors).length > 0) {
-      return res.status(400).json({ error: 'Validation failed.', details: errors });
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, statusCode: 400, error: 'Validation failed.', details: errors };
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Provide at least one editable facility or contact profile field to update.',
+    };
+  }
+
+  return { ok: true, data: updates };
+}
+
+export async function patchFacilityProfile(req, res, next) {
+  try {
+    const validation = validateRecyclerFacilityProfilePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
     }
 
     const profile = await updateRecyclerFacilityProfile({
       recyclerId: req.user.id,
-      ...updates,
+      ...validation.data,
     });
 
     return res.status(200).json({

@@ -22,6 +22,8 @@ import {
   Power,
   Bot,
   Radio,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import WorkspaceShell from '../../components/layout/WorkspaceShell';
 import Card from '../../components/ui/Card';
@@ -48,10 +50,11 @@ import {
 } from '../../components/ui/WorkspaceFeedback';
 import { useAuth } from '../../hooks/useAuth';
 import { formatApiErrorMessage } from '../../lib/apiClient';
+import { fetchDefaultLocationSettings } from '../../services/authService';
 import {
   getPartnerProfile,
   updatePartnerAvailability,
-  updatePartnerLocation,
+  updatePartnerProfile,
   updatePartnerLocationSharing,
   sendPartnerLocationPing,
   listPartnerPickups,
@@ -136,7 +139,7 @@ function readProofPhotoFile(file) {
 }
 
 export default function PartnerDashboard() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState('new-assignments');
   const [feedback, setFeedback] = useState(null);
 
@@ -145,11 +148,18 @@ export default function PartnerDashboard() {
   const [profileLoading, setProfileLoading] = useState(true);
   const [togglingAvailability, setTogglingAvailability] = useState(false);
 
-  // Location settings form
+  // Admin-configurable suggested default demonstration locations
+  const [defaultLocations, setDefaultLocations] = useState({
+    defaultPartnerServiceArea: 'Lovely Professional University (LPU), Phagwara, Punjab, India',
+  });
+
+  // Editable Partner Profile & Dispatch Location form (excludes Admin-controlled maxActiveJobs / isActive)
   const [locationForm, setLocationForm] = useState({
+    fullName: '',
+    phone: '',
+    defaultAddress: '',
     serviceArea: '',
     serviceRadiusKm: '25',
-    maxActiveJobs: '3',
     latitude: '',
     longitude: '',
   });
@@ -226,9 +236,11 @@ export default function PartnerDashboard() {
       setProfile(p);
       if (p) {
         setLocationForm({
+          fullName: p.fullName || '',
+          phone: p.phone || '',
+          defaultAddress: p.defaultAddress || '',
           serviceArea: p.serviceArea || '',
           serviceRadiusKm: String(p.serviceRadiusKm ?? 25),
-          maxActiveJobs: String(p.maxActiveJobs ?? 3),
           latitude: p.latitude !== null && p.latitude !== undefined ? String(p.latitude) : '',
           longitude: p.longitude !== null && p.longitude !== undefined ? String(p.longitude) : '',
         });
@@ -313,6 +325,15 @@ export default function PartnerDashboard() {
   useEffect(() => {
     const controller = new AbortController();
     loadPartnerProfile({ signal: controller.signal });
+    fetchDefaultLocationSettings({ signal: controller.signal })
+      .then((res) => {
+        if (res?.defaultLocations) {
+          setDefaultLocations((prev) => ({ ...prev, ...res.defaultLocations }));
+        }
+      })
+      .catch(() => {
+        // Non-fatal fallback
+      });
     return () => controller.abort();
   }, [loadPartnerProfile]);
 
@@ -411,6 +432,11 @@ export default function PartnerDashboard() {
     setLocationError(null);
     setFeedback(null);
 
+    if (!locationForm.fullName.trim() || locationForm.fullName.trim().length < 2) {
+      setLocationError('Full name must be at least 2 characters.');
+      return;
+    }
+
     const hasLat = locationForm.latitude.trim() !== '';
     const hasLng = locationForm.longitude.trim() !== '';
     if (hasLat !== hasLng) {
@@ -421,25 +447,24 @@ export default function PartnerDashboard() {
     setSavingLocation(true);
     try {
       const payload = {
-        serviceArea: locationForm.serviceArea,
+        fullName: locationForm.fullName.trim(),
+        phone: locationForm.phone.trim() || null,
+        defaultAddress: locationForm.defaultAddress.trim() || null,
+        serviceArea: locationForm.serviceArea.trim() || null,
         serviceRadiusKm: locationForm.serviceRadiusKm,
-        maxActiveJobs: locationForm.maxActiveJobs,
+        latitude: hasLat ? locationForm.latitude : null,
+        longitude: hasLng ? locationForm.longitude : null,
       };
-      if (hasLat && hasLng) {
-        payload.latitude = locationForm.latitude;
-        payload.longitude = locationForm.longitude;
-      } else {
-        payload.latitude = null;
-        payload.longitude = null;
-      }
 
-      const res = await updatePartnerLocation(payload);
+      const res = await updatePartnerProfile(payload);
       if (res?.profile) {
         setProfile(res.profile);
         setLocationForm({
+          fullName: res.profile.fullName || '',
+          phone: res.profile.phone || '',
+          defaultAddress: res.profile.defaultAddress || '',
           serviceArea: res.profile.serviceArea || '',
           serviceRadiusKm: String(res.profile.serviceRadiusKm ?? 25),
-          maxActiveJobs: String(res.profile.maxActiveJobs ?? 3),
           latitude:
             res.profile.latitude !== null && res.profile.latitude !== undefined
               ? String(res.profile.latitude)
@@ -449,18 +474,20 @@ export default function PartnerDashboard() {
               ? String(res.profile.longitude)
               : '',
         });
+        await refreshUser?.();
         if (res.profile.availabilityStatus === 'AVAILABLE') {
           loadAssignedPickups();
         }
       }
       setFeedback({
         variant: 'success',
-        title: 'Dispatch Location Saved',
+        title: 'Partner Profile Saved',
         message:
-          res?.message || 'Service area, radius, and coordinates updated in PostgreSQL.',
+          res?.message ||
+          'Partner contact details, service area, and coordinates saved. Availability status was unchanged.',
       });
     } catch (err) {
-      setLocationError(formatApiErrorMessage(err, 'Unable to update location settings.'));
+      setLocationError(formatApiErrorMessage(err, 'Unable to update partner profile.'));
     } finally {
       setSavingLocation(false);
     }
@@ -1376,39 +1403,37 @@ export default function PartnerDashboard() {
         </Button>
       }
     >
-      {/* Header + Live Partner Dispatch Readiness Strip */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Compact Header + Live Readiness & GPS Control Bar */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
-            Collection &amp; Delivery Logistics
+          <h1 className="text-xl font-bold tracking-tight text-[#123F46] dark:text-[#EAF3F3]">
+            Collection &amp; Delivery Operations
           </h1>
-          <p className="mt-1 text-sm text-[#25343A]/75 dark:text-[#A9BEC0]">
-            Manage end-to-end e-waste transport: accept auto-dispatched citizen pickups, record collected weight, and deliver consignments to the designated recycling centre.
+          <p className="mt-0.5 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+            Accept auto-dispatched pickups, weigh collected e-waste, and confirm recycler handovers.
           </p>
         </div>
 
-        <Card padding="px-4 py-3" className="flex flex-wrap items-center gap-4">
+        <Card padding="px-3.5 py-2.5" className="flex flex-wrap items-center gap-3">
           <div className="text-xs">
-            <p className="text-[#25343A]/65 dark:text-[#A9BEC0]">Dispatch Status</p>
-            <div className="mt-1">
-              {profileLoading ? (
-                <span className="font-mono text-xs text-[#25343A]/60">Syncing...</span>
-              ) : (
-                <StatusIndicator status={profile?.availabilityStatus || 'UNAVAILABLE'} />
-              )}
-            </div>
+            <span className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] block">Dispatch</span>
+            {profileLoading ? (
+              <span className="font-mono text-xs text-[#25343A]/60">Syncing...</span>
+            ) : (
+              <StatusIndicator status={profile?.availabilityStatus || 'UNAVAILABLE'} />
+            )}
           </div>
 
-          <div className="h-8 w-px bg-[#E2EAE9] dark:bg-[#30464C]" />
+          <div className="h-7 w-px bg-[#E2EAE9] dark:bg-[#30464C]" />
 
           <div className="text-xs">
-            <p className="text-[#25343A]/65 dark:text-[#A9BEC0]">Active Workload</p>
-            <p className="mt-1 font-mono font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+            <span className="text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0] block">Workload</span>
+            <span className="font-mono font-semibold tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
               {profile ? `${profile.activeJobsCount} / ${profile.maxActiveJobs}` : '—'}
-            </p>
+            </span>
           </div>
 
-          <div className="h-8 w-px bg-[#E2EAE9] dark:bg-[#30464C]" />
+          <div className="h-7 w-px bg-[#E2EAE9] dark:bg-[#30464C]" />
 
           <Button
             variant={profile?.availabilityStatus === 'AVAILABLE' ? 'secondary' : 'primary'}
@@ -1428,48 +1453,54 @@ export default function PartnerDashboard() {
         </Card>
       </div>
 
-      {/* Live Browser GPS Location Sharing Consent & Status Banner */}
-      <Card padding="p-4" className="border-[#087F8C]/30 bg-[#F5F9F8] dark:bg-[#172226]">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#123F46] dark:text-[#EAF3F3]">
+      {/* Compact Live Browser GPS Consent Bar */}
+      <Card padding="px-4 py-3" className="border-[#087F8C]/25 bg-[#F5F9F8] dark:bg-[#172226]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#123F46] dark:text-[#EAF3F3]">
                 <Radio
                   className={`w-3.5 h-3.5 ${
                     profile?.locationSharingEnabled
-                      ? 'text-emerald-600 animate-pulse'
-                      : 'text-[#25343A]/50'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-[#25343A]/45 dark:text-[#A9BEC0]/60'
                   }`}
                 />
-                Browser GPS Live Location Sharing
+                Browser GPS Sharing:
               </span>
               <span
-                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                className={`font-semibold ${
                   profile?.locationSharingEnabled
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-[#25343A]/65 dark:text-[#A9BEC0]'
                 }`}
               >
-                {profile?.locationSharingEnabled ? 'SHARING ENABLED' : 'SHARING OFF'}
+                {profile?.locationSharingEnabled ? 'Enabled' : 'Off'}
               </span>
               {profile?.lastLocationUpdatedAt && (
-                <span className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
-                  Last GPS update:{' '}
-                  {new Date(profile.lastLocationUpdatedAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
+                <>
+                  <span className="text-[#25343A]/35 dark:text-[#A9BEC0]/40">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-[#25343A]/70 dark:text-[#A9BEC0]">
+                    Last ping{' '}
+                    {new Date(profile.lastLocationUpdatedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </>
+              )}
+              {gpsStatusNote && (
+                <>
+                  <span className="text-[#25343A]/35 dark:text-[#A9BEC0]/40">·</span>
+                  <span className="text-[11px] font-mono text-[#087F8C] dark:text-[#54D6BE]">
+                    {gpsStatusNote}
+                  </span>
+                </>
               )}
             </div>
-            <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-              EcoTrack captures your browser GPS only while Location Sharing is enabled so citizens with active pickups and dispatch monitors can view live journey progress. Tracking may pause if your browser tab is closed or backgrounded; physical collection and delivery always require explicit confirmation.
+            <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0] mt-0.5">
+              Opt-in browser GPS shares live progress for active journeys only. Collection and recycler delivery always require explicit confirmation.
             </p>
-            {gpsStatusNote && (
-              <p className="text-[11px] font-mono text-[#087F8C] dark:text-[#54D6BE]">
-                {gpsStatusNote}
-              </p>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1485,9 +1516,7 @@ export default function PartnerDashboard() {
                 <Radio className="w-3.5 h-3.5" />
               )}
               <span>
-                {profile?.locationSharingEnabled
-                  ? 'Disable GPS Sharing'
-                  : 'Enable Live GPS Sharing'}
+                {profile?.locationSharingEnabled ? 'Disable GPS Sharing' : 'Enable GPS Sharing'}
               </span>
             </Button>
 
@@ -1503,26 +1532,28 @@ export default function PartnerDashboard() {
                 ) : (
                   <MapPin className="w-3.5 h-3.5" />
                 )}
-                <span>Send GPS Ping Now</span>
+                <span>Send Ping</span>
               </Button>
             )}
           </div>
         </div>
       </Card>
 
-      {/* Stage Count Quick Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Compact Stage Count KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           type="button"
           onClick={() => setActiveTab('new-assignments')}
-          className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+          className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
             activeTab === 'new-assignments'
               ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
               : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
           }`}
         >
-          <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">New Assignments</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
+          <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+            Pending Acceptance
+          </p>
+          <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
             {stageCounts.newAssignments}
           </p>
         </button>
@@ -1530,14 +1561,16 @@ export default function PartnerDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('active-pickup')}
-          className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+          className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
             activeTab === 'active-pickup'
               ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
               : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
           }`}
         >
-          <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Active Pickups</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
+          <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+            Active Pickups
+          </p>
+          <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
             {stageCounts.activePickup}
           </p>
         </button>
@@ -1545,14 +1578,16 @@ export default function PartnerDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('recycler-delivery')}
-          className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+          className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
             activeTab === 'recycler-delivery'
               ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
               : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
           }`}
         >
-          <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Recycler Delivery</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#087F8C] dark:text-[#54D6BE]">
+          <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+            Recycler Delivery
+          </p>
+          <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#087F8C] dark:text-[#54D6BE]">
             {stageCounts.recyclerDelivery}
           </p>
         </button>
@@ -1560,14 +1595,16 @@ export default function PartnerDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('history')}
-          className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+          className={`text-left px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
             activeTab === 'history'
               ? 'bg-[#F1F8F7] dark:bg-[#1B3037] border-[#087F8C] dark:border-[#54D6BE]'
               : 'bg-white dark:bg-[#16262C] border-[#E2EAE9] dark:border-[#30464C]'
           }`}
         >
-          <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Delivery History</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
+          <p className="text-[11px] font-medium text-[#25343A]/70 dark:text-[#A9BEC0]">
+            Completed History
+          </p>
+          <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
             {stageCounts.history}
           </p>
         </button>
@@ -1778,60 +1815,88 @@ export default function PartnerDashboard() {
 
       {/* TAB 6: PROFILE & DISPATCH LOCATION */}
       {activeTab === 'profile' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <Card className="lg:col-span-5 space-y-4">
-            <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-              Collection Partner Account
-            </h2>
-            <dl className="grid grid-cols-1 gap-3 pt-2 border-t border-[#E2EAE9] dark:border-[#30464C] text-sm">
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Full Name</dt>
-                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                  {user?.fullName}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Email</dt>
-                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
-                  {user?.email}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Role</dt>
-                <dd className="mt-0.5 font-mono text-xs font-semibold text-[#087F8C] dark:text-[#54D6BE]">
-                  {user?.role}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#25343A]/65 dark:text-[#A9BEC0]">Phone</dt>
-                <dd className="mt-0.5">{user?.phone || 'Not provided'}</dd>
-              </div>
-            </dl>
-          </Card>
-
-          <Card className="lg:col-span-7 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <Card padding="p-5" className="lg:col-span-7 space-y-4">
             <div>
-              <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                Dispatch Location &amp; Service Radius
+              <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                Editable Partner Profile &amp; Service Area
               </h2>
-              <p className="mt-1 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
-                EcoTrack automatic dispatch ranks available partners by Haversine distance from the citizen pickup and active job workload. Service Area acts as an explicit fallback when GPS coordinates are omitted.
+              <p className="mt-0.5 text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+                Update your contact details, service area, dispatch radius, and optional real GPS coordinates. Saving your profile never auto-marks you Available.
               </p>
             </div>
 
             {locationError && <StatusNotice variant="error" message={locationError} />}
 
-            <form onSubmit={handleSaveLocation} noValidate className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <form onSubmit={handleSaveLocation} noValidate className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <InputField
-                  id="partner-service-area"
-                  label="Service Area / Zone"
-                  placeholder="e.g., Sector 18, Noida"
-                  value={locationForm.serviceArea}
+                  id="partner-full-name"
+                  label="Full Name"
+                  placeholder="Your full name"
+                  value={locationForm.fullName}
                   onChange={(val) =>
-                    setLocationForm((prev) => ({ ...prev, serviceArea: val }))
+                    setLocationForm((prev) => ({ ...prev, fullName: val }))
+                  }
+                  required
+                />
+                <InputField
+                  id="partner-phone"
+                  label="Phone Number"
+                  placeholder="e.g., +91 98765 43210"
+                  value={locationForm.phone}
+                  onChange={(val) =>
+                    setLocationForm((prev) => ({ ...prev, phone: val }))
                   }
                 />
+              </div>
+
+              <InputField
+                id="partner-base-address"
+                label="Base Location / Address (Optional)"
+                placeholder="Depot or starting street address"
+                value={locationForm.defaultAddress}
+                onChange={(val) =>
+                  setLocationForm((prev) => ({ ...prev, defaultAddress: val }))
+                }
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <InputField
+                    id="partner-service-area"
+                    label="Service Area / Zone"
+                    placeholder="e.g., Lovely Professional University (LPU), Phagwara, Punjab, India"
+                    value={locationForm.serviceArea}
+                    onChange={(val) =>
+                      setLocationForm((prev) => ({ ...prev, serviceArea: val }))
+                    }
+                  />
+                  {!locationForm.serviceArea.trim() && defaultLocations.defaultPartnerServiceArea && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F1F8F7] dark:bg-[#1B3037] border border-[#087F8C]/25 text-[11px]">
+                      <span className="text-[#123F46] dark:text-[#EAF3F3]">
+                        <span className="font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                          Suggested default (editable):
+                        </span>{' '}
+                        {defaultLocations.defaultPartnerServiceArea}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLocationForm((prev) => ({
+                            ...prev,
+                            serviceArea: defaultLocations.defaultPartnerServiceArea,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-[#087F8C] dark:text-[#54D6BE] hover:underline cursor-pointer shrink-0"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        Use Suggestion
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <InputField
                   id="partner-radius"
                   label="Service Radius (km)"
@@ -1841,22 +1906,13 @@ export default function PartnerDashboard() {
                     setLocationForm((prev) => ({ ...prev, serviceRadiusKm: val }))
                   }
                 />
-                <InputField
-                  id="partner-max-jobs"
-                  label="Max Concurrent Jobs"
-                  type="number"
-                  value={locationForm.maxActiveJobs}
-                  onChange={(val) =>
-                    setLocationForm((prev) => ({ ...prev, maxActiveJobs: val }))
-                  }
-                />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <InputField
                   id="partner-lat"
-                  label="Base Latitude (Optional)"
-                  placeholder="e.g., 28.570633"
+                  label="Base Latitude (Optional — Real GPS)"
+                  placeholder="e.g., 31.253600"
                   value={locationForm.latitude}
                   onChange={(val) =>
                     setLocationForm((prev) => ({ ...prev, latitude: val }))
@@ -1864,8 +1920,8 @@ export default function PartnerDashboard() {
                 />
                 <InputField
                   id="partner-lng"
-                  label="Base Longitude (Optional)"
-                  placeholder="e.g., 77.327215"
+                  label="Base Longitude (Optional — Real GPS)"
+                  placeholder="e.g., 75.703700"
                   value={locationForm.longitude}
                   onChange={(val) =>
                     setLocationForm((prev) => ({ ...prev, longitude: val }))
@@ -1873,7 +1929,7 @@ export default function PartnerDashboard() {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
@@ -1909,10 +1965,68 @@ export default function PartnerDashboard() {
 
                 <Button type="submit" variant="primary" size="sm" disabled={savingLocation}>
                   {savingLocation && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Save Dispatch Settings</span>
+                  <span>Save Partner Profile</span>
                 </Button>
               </div>
             </form>
+          </Card>
+
+          <Card padding="p-5" className="lg:col-span-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#087F8C] dark:text-[#54D6BE]" />
+              <h2 className="text-base font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                Account Identity &amp; Admin-Controlled Limits
+              </h2>
+            </div>
+            <dl className="grid grid-cols-1 gap-3 pt-3 border-t border-[#E2EAE9] dark:border-[#30464C] text-xs">
+              <div>
+                <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Registered Email</dt>
+                <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                  {profile?.email || user?.email}
+                </dd>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Role</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                    {user?.role || 'COLLECTION_PARTNER'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">
+                    Account Eligibility
+                  </dt>
+                  <dd className="mt-0.5 font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                    {profile?.isActive === false ? 'Inactive (Admin-set)' : 'Active (Admin-set)'}
+                  </dd>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">
+                    Max Active Jobs (Admin)
+                  </dt>
+                  <dd className="mt-0.5 font-mono font-semibold tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                    {profile?.maxActiveJobs ?? '—'} concurrent
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Current Workload</dt>
+                  <dd className="mt-0.5 font-mono font-semibold tabular-nums text-[#123F46] dark:text-[#EAF3F3]">
+                    {profile ? `${profile.activeJobsCount} / ${profile.maxActiveJobs}` : '—'}
+                  </dd>
+                </div>
+              </div>
+              <div>
+                <dt className="text-[#25343A]/65 dark:text-[#A9BEC0]">Dispatch Availability</dt>
+                <dd className="mt-1">
+                  <StatusIndicator status={profile?.availabilityStatus || 'UNAVAILABLE'} />
+                </dd>
+              </div>
+            </dl>
+            <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0] pt-2 border-t border-[#E2EAE9] dark:border-[#30464C]">
+              Role, email, account eligibility, and maximum concurrent job cap are governed by platform administrators and cannot be self-modified.
+            </p>
           </Card>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useReducer, useEffect, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -6,222 +6,83 @@ import {
   SkipForward,
   FlaskConical,
   Truck,
-  MapPin,
-  Factory,
   CheckCircle2,
   Clock,
 } from 'lucide-react';
-
-const SIMULATED_STEPS = [
-  {
-    key: 'REQUEST_CREATED',
-    label: '1. Pickup Request Created',
-    status: 'PENDING',
-    progressPct: 0,
-    lat: 19.1136,
-    lng: 72.8697,
-    summary: 'Simulated citizen e-waste request created in Andheri West.',
-    etaNote: 'Awaiting partner assignment',
-  },
-  {
-    key: 'PARTNER_ASSIGNED',
-    label: '2. Nearest Eligible Partner Assigned',
-    status: 'ASSIGNED',
-    progressPct: 8,
-    lat: 19.1136,
-    lng: 72.8697,
-    summary: 'Automatic dispatch assigned EcoCollect Partner Hub (1.8 km away).',
-    etaNote: 'Awaiting partner acceptance',
-  },
-  {
-    key: 'PARTNER_ACCEPTED',
-    label: '3. Partner Accepted Assignment',
-    status: 'ACCEPTED',
-    progressPct: 16,
-    lat: 19.1165,
-    lng: 72.8642,
-    summary: 'Partner accepted assignment and enabled browser GPS location sharing.',
-    etaNote: 'Estimated ~8–12 mins to citizen pickup',
-  },
-  {
-    key: 'PARTNER_EN_ROUTE_PICKUP',
-    label: '4. Partner En Route to Citizen Pickup',
-    status: 'PICKUP_IN_PROGRESS',
-    progressPct: 32,
-    lat: 19.1248,
-    lng: 72.851,
-    summary: 'Collection vehicle moving toward citizen pickup address.',
-    etaNote: 'Estimated ~4–6 mins to citizen pickup (1.1 km remaining)',
-  },
-  {
-    key: 'PARTNER_ARRIVED_AT_PICKUP',
-    label: '5. Partner Arrived at Pickup Location',
-    status: 'PICKUP_IN_PROGRESS',
-    progressPct: 48,
-    lat: 19.1364,
-    lng: 72.8296,
-    summary: 'Partner arrived at citizen pickup address. Physical collection still requires explicit confirmation.',
-    etaNote: 'At citizen pickup site',
-  },
-  {
-    key: 'COLLECTION_STARTED',
-    label: '6. E-Waste Inspection & Weighing Started',
-    status: 'PICKUP_IN_PROGRESS',
-    progressPct: 54,
-    lat: 19.1364,
-    lng: 72.8296,
-    summary: 'Partner inspecting devices and verifying actual scale weight.',
-    etaNote: 'On-site weighing in progress',
-  },
-  {
-    key: 'EWASTE_COLLECTED',
-    label: '7. E-Waste Collected & Proof Recorded',
-    status: 'COLLECTED',
-    progressPct: 62,
-    lat: 19.1364,
-    lng: 72.8296,
-    summary: 'Partner confirmed 4.50 kg e-waste collected with photographic proof.',
-    etaNote: 'Ready for transit to designated recycling centre',
-  },
-  {
-    key: 'DELIVERY_STARTED',
-    label: '8. En Route to Designated Recycling Centre',
-    status: 'DELIVERY_IN_PROGRESS',
-    progressPct: 78,
-    lat: 19.152,
-    lng: 72.8485,
-    summary: 'Partner vehicle en route from citizen address to GreenCycle Facility.',
-    etaNote: 'Estimated ~9–14 mins to Recycling Centre (2.9 km remaining)',
-  },
-  {
-    key: 'PARTNER_ARRIVED_AT_RECYCLER',
-    label: '9. Arrived at Recycling Centre',
-    status: 'DELIVERY_IN_PROGRESS',
-    progressPct: 92,
-    lat: 19.1663,
-    lng: 72.868,
-    summary: 'Partner arrived at GreenCycle Facility loading bay. Handover confirmation required.',
-    etaNote: 'At Recycling Centre loading bay',
-  },
-  {
-    key: 'RECYCLER_DELIVERY_VERIFIED',
-    label: '10. Recycler Handover & Weight Verified',
-    status: 'DELIVERED',
-    progressPct: 97,
-    lat: 19.1663,
-    lng: 72.868,
-    summary: 'Recycler verified 4.50 kg received weight with 0.00 kg discrepancy.',
-    etaNote: 'Handover verified; queued for batch recovery',
-  },
-  {
-    key: 'RECYCLING_COMPLETED',
-    label: '11. Recycling Batch Completed',
-    status: 'RECYCLED',
-    progressPct: 100,
-    lat: 19.1663,
-    lng: 72.868,
-    summary: 'Material recovery completed and audited in EcoTrack lifecycle.',
-    etaNote: 'End-to-end journey complete',
-  },
-];
-
-// Waypoints along SVG path: Partner Hub (60, 145) -> Citizen Pickup (230, 65) -> Recycling Centre (410, 135)
-function computeVehiclePosition(progressPct) {
-  const clamped = Math.max(0, Math.min(100, progressPct));
-  if (clamped <= 50) {
-    const t = clamped / 50;
-    return {
-      x: Math.round(60 + (230 - 60) * t),
-      y: Math.round(145 + (65 - 145) * t),
-    };
-  }
-  const t = (clamped - 50) / 50;
-  return {
-    x: Math.round(230 + (410 - 230) * t),
-    y: Math.round(65 + (135 - 65) * t),
-  };
-}
+import {
+  SIMULATED_STEPS,
+  SIMULATION_SPEEDS,
+  computeVehiclePosition,
+  createInitialSimulationState,
+  getSimulatedStep,
+  getSimulationIntervalMs,
+  simulationReducer,
+} from '../../utils/logisticsSimulation';
 
 /**
  * Isolated Academic Demonstration Simulation Mode.
  * Strictly client-side state only — never mutates real PostgreSQL pickup, partner, or delivery records.
  */
 export default function LogisticsSimulationPanel() {
-  const [stepIndex, setStepIndex] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [speedMultiplier, setSpeedMultiplier] = useState(1);
-  const [eventLog, setEventLog] = useState(() => [
-    {
-      id: 'sim-0',
-      stepKey: SIMULATED_STEPS[0].key,
-      label: SIMULATED_STEPS[0].label,
-      summary: SIMULATED_STEPS[0].summary,
-      timestamp: new Date().toLocaleTimeString(),
-    },
-  ]);
+  const [state, dispatch] = useReducer(
+    simulationReducer,
+    undefined,
+    () => createInitialSimulationState(new Date().toLocaleTimeString())
+  );
+  const timerRef = useRef(null);
 
-  const currentStep = SIMULATED_STEPS[stepIndex] || SIMULATED_STEPS[0];
+  const { stepIndex, isPlaying, speedMultiplier, eventLog } = state;
+  const isComplete = stepIndex >= SIMULATED_STEPS.length - 1;
+  const currentStep = getSimulatedStep(stepIndex);
   const vehiclePos = computeVehiclePosition(currentStep.progressPct);
+  const milestoneProgressPct = Math.round(((stepIndex + 1) / SIMULATED_STEPS.length) * 100);
 
   useEffect(() => {
-    if (!isPlaying) return undefined;
-    const intervalMs = Math.max(600, Math.round(2400 / speedMultiplier));
-    const timer = setInterval(() => {
-      setStepIndex((prev) => {
-        if (prev >= SIMULATED_STEPS.length - 1) {
-          setIsPlaying(false);
-          return prev;
-        }
-        const nextIdx = prev + 1;
-        const nextStep = SIMULATED_STEPS[nextIdx];
-        setEventLog((log) => [
-          {
-            id: `sim-${nextIdx}-${Date.now()}`,
-            stepKey: nextStep.key,
-            label: nextStep.label,
-            summary: nextStep.summary,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-          ...log,
-        ]);
-        return nextIdx;
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    if (!isPlaying) {
+      return undefined;
+    }
+
+    const intervalMs = getSimulationIntervalMs(speedMultiplier);
+    timerRef.current = setInterval(() => {
+      dispatch({
+        type: 'TICK',
+        timestamp: new Date().toLocaleTimeString(),
       });
     }, intervalMs);
-    return () => clearInterval(timer);
+
+    return () => {
+      if (timerRef.current !== null) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    };
   }, [isPlaying, speedMultiplier]);
 
+  function handleTogglePlay() {
+    dispatch({ type: 'TOGGLE_PLAY' });
+  }
+
   function handleStepForward() {
-    setIsPlaying(false);
-    setStepIndex((prev) => {
-      if (prev >= SIMULATED_STEPS.length - 1) return prev;
-      const nextIdx = prev + 1;
-      const nextStep = SIMULATED_STEPS[nextIdx];
-      setEventLog((log) => [
-        {
-          id: `sim-${nextIdx}-${Date.now()}`,
-          stepKey: nextStep.key,
-          label: nextStep.label,
-          summary: nextStep.summary,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-        ...log,
-      ]);
-      return nextIdx;
+    dispatch({
+      type: 'NEXT_MILESTONE',
+      timestamp: new Date().toLocaleTimeString(),
     });
   }
 
   function handleReset() {
-    setIsPlaying(false);
-    setStepIndex(0);
-    setEventLog([
-      {
-        id: `sim-reset-${Date.now()}`,
-        stepKey: SIMULATED_STEPS[0].key,
-        label: SIMULATED_STEPS[0].label,
-        summary: SIMULATED_STEPS[0].summary,
-        timestamp: new Date().toLocaleTimeString(),
-      },
-    ]);
+    dispatch({
+      type: 'RESET',
+      timestamp: new Date().toLocaleTimeString(),
+    });
+  }
+
+  function handleSpeedChange(speed) {
+    dispatch({ type: 'SET_SPEED', speed });
   }
 
   return (
@@ -243,8 +104,8 @@ export default function LogisticsSimulationPanel() {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setIsPlaying((p) => !p)}
-            disabled={stepIndex >= SIMULATED_STEPS.length - 1 && !isPlaying}
+            onClick={handleTogglePlay}
+            disabled={isComplete && !isPlaying}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#087F8C] text-white hover:bg-[#123F46] disabled:opacity-50 transition-colors cursor-pointer"
           >
             {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -254,7 +115,7 @@ export default function LogisticsSimulationPanel() {
           <button
             type="button"
             onClick={handleStepForward}
-            disabled={stepIndex >= SIMULATED_STEPS.length - 1}
+            disabled={isComplete}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1F2C30] text-[#123F46] dark:text-[#EAF3F3] hover:bg-[#F5F9F8] dark:hover:bg-[#25343A] disabled:opacity-50 transition-colors cursor-pointer"
           >
             <SkipForward className="w-3.5 h-3.5" />
@@ -271,11 +132,12 @@ export default function LogisticsSimulationPanel() {
           </button>
 
           <div className="inline-flex items-center rounded-lg border border-[#E2EAE9] dark:border-[#30464C] bg-white dark:bg-[#1F2C30] p-0.5 text-[11px]">
-            {[1, 2, 5].map((spd) => (
+            {SIMULATION_SPEEDS.map((spd) => (
               <button
                 key={spd}
                 type="button"
-                onClick={() => setSpeedMultiplier(spd)}
+                onClick={() => handleSpeedChange(spd)}
+                aria-pressed={speedMultiplier === spd}
                 className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
                   speedMultiplier === spd
                     ? 'bg-[#087F8C] text-white'
@@ -325,19 +187,34 @@ export default function LogisticsSimulationPanel() {
 
             {/* Node 1: Partner Hub */}
             <circle cx="60" cy="145" r="10" fill="#123F46" />
-            <text x="60" y="170" textAnchor="middle" className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold">
+            <text
+              x="60"
+              y="170"
+              textAnchor="middle"
+              className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
+            >
               Partner Hub
             </text>
 
             {/* Node 2: Citizen Pickup Address */}
             <circle cx="230" cy="65" r="11" fill="#087F8C" />
-            <text x="230" y="42" textAnchor="middle" className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold">
+            <text
+              x="230"
+              y="42"
+              textAnchor="middle"
+              className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
+            >
               Citizen Pickup Site
             </text>
 
             {/* Node 3: Recycling Centre */}
             <circle cx="410" cy="135" r="11" fill="#059669" />
-            <text x="410" y="162" textAnchor="middle" className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold">
+            <text
+              x="410"
+              y="162"
+              textAnchor="middle"
+              className="fill-[#123F46] dark:fill-[#EAF3F3] text-[10px] font-semibold"
+            >
               Recycling Centre
             </text>
 
@@ -376,9 +253,7 @@ export default function LogisticsSimulationPanel() {
             <div className="w-full h-2 rounded-full bg-[#E2EAE9] dark:bg-[#30464C] overflow-hidden">
               <div
                 className="h-full bg-amber-500 transition-all duration-300"
-                style={{
-                  width: `${Math.round(((stepIndex + 1) / SIMULATED_STEPS.length) * 100)}%`,
-                }}
+                style={{ width: `${milestoneProgressPct}%` }}
               />
             </div>
             <p className="mt-2 text-xs text-[#25343A]/85 dark:text-[#A9BEC0] leading-relaxed">

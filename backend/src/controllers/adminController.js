@@ -20,6 +20,7 @@ import {
   triggerProcessExpiredDispatches,
   syncManualAssignmentLogistics,
   updateAdminLogisticsAutomation,
+  updateAdminDefaultLocations,
   resolveAdminLogisticsException,
   runAutonomousJourneyMonitorScan,
 } from '../services/adminLogisticsService.js';
@@ -531,6 +532,9 @@ export async function patchLogisticsAutomation(req, res, next) {
       'journeyStartDelayMinutes',
       'pickupTransitDelayMinutes',
       'deliveryTransitDelayMinutes',
+      'defaultCitizenPickupLocation',
+      'defaultPartnerServiceArea',
+      'defaultRecyclerCity',
     ].some((key) => body[key] !== undefined);
 
     if (!hasUpdatableField) {
@@ -538,7 +542,7 @@ export async function patchLogisticsAutomation(req, res, next) {
         error: 'Validation failed.',
         details: {
           automationPaused:
-            'Provide automationPaused (boolean) or at least one dispatch/SLA threshold parameter to update.',
+            'Provide automationPaused (boolean), at least one dispatch/SLA threshold parameter, or default location settings to update.',
         },
       });
     }
@@ -566,6 +570,9 @@ export async function patchLogisticsAutomation(req, res, next) {
       journeyStartDelayMinutes: body.journeyStartDelayMinutes ?? null,
       pickupTransitDelayMinutes: body.pickupTransitDelayMinutes ?? null,
       deliveryTransitDelayMinutes: body.deliveryTransitDelayMinutes ?? null,
+      defaultCitizenPickupLocation: body.defaultCitizenPickupLocation ?? null,
+      defaultPartnerServiceArea: body.defaultPartnerServiceArea ?? null,
+      defaultRecyclerCity: body.defaultRecyclerCity ?? null,
     });
 
     return res.status(200).json({
@@ -573,6 +580,85 @@ export async function patchLogisticsAutomation(req, res, next) {
         ? 'Automatic dispatch & journey automation settings updated (Automation PAUSED — new requests wait for manual administrator assignment).'
         : 'Automatic dispatch & journey automation governance settings updated (Automation ACTIVE).',
       dispatchSettings: settings,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function patchDefaultLocations(req, res, next) {
+  try {
+    const body =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {};
+
+    const citizenRaw =
+      body.defaultCitizenPickupLocation !== undefined
+        ? body.defaultCitizenPickupLocation
+        : body.citizenPickupLocation;
+    const partnerRaw =
+      body.defaultPartnerServiceArea !== undefined
+        ? body.defaultPartnerServiceArea
+        : body.partnerServiceArea;
+    const recyclerRaw =
+      body.defaultRecyclerCity !== undefined
+        ? body.defaultRecyclerCity
+        : body.recyclerCity;
+
+    const errors = {};
+    const updates = {};
+
+    if (citizenRaw !== undefined) {
+      if (typeof citizenRaw !== 'string' || citizenRaw.trim().length < 2 || citizenRaw.trim().length > 255) {
+        errors.defaultCitizenPickupLocation =
+          'Default citizen pickup suggestion must be between 2 and 255 characters.';
+      } else {
+        updates.defaultCitizenPickupLocation = citizenRaw.trim();
+      }
+    }
+
+    if (partnerRaw !== undefined) {
+      if (typeof partnerRaw !== 'string' || partnerRaw.trim().length < 2 || partnerRaw.trim().length > 255) {
+        errors.defaultPartnerServiceArea =
+          'Default partner service area suggestion must be between 2 and 255 characters.';
+      } else {
+        updates.defaultPartnerServiceArea = partnerRaw.trim();
+      }
+    }
+
+    if (recyclerRaw !== undefined) {
+      if (typeof recyclerRaw !== 'string' || recyclerRaw.trim().length < 2 || recyclerRaw.trim().length > 160) {
+        errors.defaultRecyclerCity =
+          'Default recycler city suggestion must be between 2 and 160 characters.';
+      } else {
+        updates.defaultRecyclerCity = recyclerRaw.trim();
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      return res.status(400).json({ error: 'Validation failed.', details: errors });
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        error: 'Validation failed.',
+        details: {
+          defaultLocations:
+            'Provide at least one default location setting (defaultCitizenPickupLocation, defaultPartnerServiceArea, or defaultRecyclerCity).',
+        },
+      });
+    }
+
+    const defaultLocations = await updateAdminDefaultLocations({
+      adminId: req.user.id,
+      ...updates,
+    });
+
+    return res.status(200).json({
+      message:
+        'Default demonstration locations updated. Existing saved user profiles and historical pickup requests were not modified.',
+      defaultLocations,
     });
   } catch (error) {
     return next(error);

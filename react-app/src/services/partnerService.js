@@ -8,6 +8,43 @@ export function getPartnerProfile({ signal } = {}) {
   return apiGet('/partner/profile', { signal });
 }
 
+export function updatePartnerProfile({
+  fullName,
+  phone,
+  defaultAddress,
+  serviceArea,
+  serviceRadiusKm,
+  latitude,
+  longitude,
+}) {
+  const payload = {};
+  if (fullName !== undefined) payload.fullName = fullName.trim();
+  if (phone !== undefined) payload.phone = phone === null ? null : phone.trim() || null;
+  if (defaultAddress !== undefined) {
+    payload.defaultAddress =
+      defaultAddress === null ? null : defaultAddress.trim() || null;
+  }
+  if (serviceArea !== undefined) {
+    payload.serviceArea = serviceArea === null ? null : serviceArea.trim() || null;
+  }
+  if (serviceRadiusKm !== undefined && serviceRadiusKm !== '') {
+    payload.serviceRadiusKm = Number(serviceRadiusKm);
+  }
+  if (latitude !== undefined || longitude !== undefined) {
+    if (
+      (latitude === null || latitude === '') &&
+      (longitude === null || longitude === '')
+    ) {
+      payload.latitude = null;
+      payload.longitude = null;
+    } else if (latitude !== '' && longitude !== '') {
+      payload.latitude = Number(latitude);
+      payload.longitude = Number(longitude);
+    }
+  }
+  return apiPatch('/partner/profile', payload);
+}
+
 export function updatePartnerAvailability(availabilityStatus) {
   return apiPatch('/partner/availability', { availabilityStatus });
 }
