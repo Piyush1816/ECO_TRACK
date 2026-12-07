@@ -19,8 +19,21 @@ import {
   retryAdminPickupDispatch,
   triggerProcessExpiredDispatches,
   syncManualAssignmentLogistics,
+  updateAdminLogisticsAutomation,
+  resolveAdminLogisticsException,
+  runAutonomousJourneyMonitorScan,
 } from '../services/adminLogisticsService.js';
+import {
+  getBatchRecoveryEligibility,
+  authorizeBatchReprocessing,
+  listRecoveryAuthorizations,
+  getRecoveryAuthorizationById,
+} from '../services/batchRecoveryService.js';
 import { isValidUuid } from '../utils/validators.js';
+import {
+  validateAuthorizeRecoveryPayload,
+  validateListRecoveryAuthorizationsQuery,
+} from '../utils/batchRecoveryValidators.js';
 import {
   validateAdminPickupsQuery,
   validateAssignPickupPayload,
@@ -237,6 +250,98 @@ export async function reviewBatch(req, res, next) {
   }
 }
 
+export async function getBatchRecoveryEligibilityHandler(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid recycling batch ID format. Expected a valid UUID.',
+      });
+    }
+
+    const eligibility = await getBatchRecoveryEligibility({
+      batchId: id.trim().toLowerCase(),
+    });
+    return res.status(200).json({ eligibility });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function authorizeBatchReprocessingHandler(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid recycling batch ID format. Expected a valid UUID.',
+      });
+    }
+
+    const validation = validateAuthorizeRecoveryPayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const authorization = await authorizeBatchReprocessing({
+      adminId: req.user.id,
+      batchId: id.trim().toLowerCase(),
+      reason: validation.data.reason,
+    });
+
+    return res.status(201).json({
+      message: `Reprocessing recovery authorized for rejected batch ${authorization.originalBatch.batchCode}. The original rejected batch remains permanently preserved.`,
+      authorization,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getAdminRecoveryAuthorizations(req, res, next) {
+  try {
+    const validation = validateListRecoveryAuthorizationsQuery(req.query);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await listRecoveryAuthorizations({
+      requester: req.user,
+      ...validation.data,
+    });
+    return res.status(200).json({
+      authorizations: result.items,
+      pagination: result.pagination,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getAdminRecoveryAuthorization(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid recovery authorization ID format. Expected a valid UUID.',
+      });
+    }
+
+    const authorization = await getRecoveryAuthorizationById({
+      requester: req.user,
+      authorizationId: id.trim().toLowerCase(),
+    });
+    return res.status(200).json({ authorization });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function getUsers(req, res, next) {
   try {
     const validation = validateAdminUsersQuery(req.query);
@@ -409,3 +514,118 @@ export async function processDispatchTimeouts(req, res, next) {
     return next(error);
   }
 }
+
+export async function patchLogisticsAutomation(req, res, next) {
+  try {
+    const body =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {};
+
+    const hasUpdatableField = [
+      'automationPaused',
+      'staleLocationThresholdMinutes',
+      'defaultServiceRadiusKm',
+      'maxActiveJobsPerPartner',
+      'acceptanceTimeoutMinutes',
+      'journeyStartDelayMinutes',
+      'pickupTransitDelayMinutes',
+      'deliveryTransitDelayMinutes',
+    ].some((key) => body[key] !== undefined);
+
+    if (!hasUpdatableField) {
+      return res.status(400).json({
+        error: 'Validation failed.',
+        details: {
+          automationPaused:
+            'Provide automationPaused (boolean) or at least one dispatch/SLA threshold parameter to update.',
+        },
+      });
+    }
+
+    if (
+      body.automationPaused !== undefined &&
+      typeof body.automationPaused !== 'boolean'
+    ) {
+      return res.status(400).json({
+        error: 'Validation failed.',
+        details: {
+          automationPaused: 'automationPaused must be a boolean (true or false).',
+        },
+      });
+    }
+
+    const settings = await updateAdminLogisticsAutomation({
+      adminId: req.user.id,
+      automationPaused:
+        typeof body.automationPaused === 'boolean' ? body.automationPaused : null,
+      staleLocationThresholdMinutes: body.staleLocationThresholdMinutes ?? null,
+      defaultServiceRadiusKm: body.defaultServiceRadiusKm ?? null,
+      maxActiveJobsPerPartner: body.maxActiveJobsPerPartner ?? null,
+      acceptanceTimeoutMinutes: body.acceptanceTimeoutMinutes ?? null,
+      journeyStartDelayMinutes: body.journeyStartDelayMinutes ?? null,
+      pickupTransitDelayMinutes: body.pickupTransitDelayMinutes ?? null,
+      deliveryTransitDelayMinutes: body.deliveryTransitDelayMinutes ?? null,
+    });
+
+    return res.status(200).json({
+      message: settings.automationPaused
+        ? 'Automatic dispatch & journey automation settings updated (Automation PAUSED — new requests wait for manual administrator assignment).'
+        : 'Automatic dispatch & journey automation governance settings updated (Automation ACTIVE).',
+      dispatchSettings: settings,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function resolvePickupLogisticsException(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid pickup request ID format. Expected a valid UUID.',
+      });
+    }
+
+    const body =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {};
+    const resolutionNotes =
+      typeof body.resolutionNotes === 'string'
+        ? body.resolutionNotes
+        : typeof body.notes === 'string'
+          ? body.notes
+          : '';
+
+    const result = await resolveAdminLogisticsException({
+      adminId: req.user.id,
+      pickupId: id.trim().toLowerCase(),
+      resolutionNotes,
+    });
+
+    return res.status(200).json({
+      message: `Logistics exception resolved for ${result.requestCode}.`,
+      resolution: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function scanActiveLogisticsJourneys(req, res, next) {
+  try {
+    const result = await runAutonomousJourneyMonitorScan({
+      adminId: req.user.id,
+    });
+
+    return res.status(200).json({
+      message: `Autonomous journey scan completed across ${result.scannedCount} active journey(s): ${result.delayedCount} delayed, ${result.interventionRequiredCount} requiring intervention, ${result.notificationsCreated} new notification(s) dispatched.`,
+      scanResult: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+

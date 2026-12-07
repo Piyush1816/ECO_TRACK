@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   Truck,
@@ -20,6 +20,8 @@ import {
   Upload,
   AlertTriangle,
   Power,
+  Bot,
+  Radio,
 } from 'lucide-react';
 import WorkspaceShell from '../../components/layout/WorkspaceShell';
 import Card from '../../components/ui/Card';
@@ -27,7 +29,14 @@ import Button from '../../components/ui/Button';
 import InputField from '../../components/ui/InputField';
 import DeviceTagInput from '../../components/ui/DeviceTagInput';
 import DeviceTagList from '../../components/ui/DeviceTagList';
+import AiAssistantPanel from '../../components/ui/AiAssistantPanel';
 import { hydrateDevicesForEdit } from '../../utils/deviceItems';
+import {
+  groupPartnerPickups,
+  isPickupAccepted,
+  removePartnerPickup,
+  upsertPartnerPickup,
+} from '../../utils/partnerWorkflow';
 import {
   StatusNotice,
   LoadingState,
@@ -43,13 +52,18 @@ import {
   getPartnerProfile,
   updatePartnerAvailability,
   updatePartnerLocation,
+  updatePartnerLocationSharing,
+  sendPartnerLocationPing,
   listPartnerPickups,
   getPartnerPickupById,
   acceptPartnerPickup,
   rejectPartnerPickup,
   startPartnerPickup,
+  markPartnerArrivedAtPickup,
+  startPartnerCollectionAtPickup,
   submitPartnerCollection,
   startPartnerDelivery,
+  markPartnerArrivedAtRecycler,
   submitPartnerDelivery,
   listPartnerCollections,
   getPartnerCollectionById,
@@ -61,6 +75,7 @@ const NAV_ITEMS = [
   { id: 'recycler-delivery', label: 'Recycler Delivery', icon: PackageCheck },
   { id: 'history', label: 'Delivery History', icon: History },
   { id: 'collections', label: 'Collection Records', icon: ClipboardCheck },
+  { id: 'ai-assistant', label: 'AI Assistant', icon: Bot },
   { id: 'profile', label: 'Profile & Location', icon: User },
 ];
 
@@ -144,11 +159,13 @@ export default function PartnerDashboard() {
 
   // Pickups list (fetched up to 50 and grouped cleanly across operational tabs)
   const [pickups, setPickups] = useState([]);
+  const [serverStageCounts, setServerStageCounts] = useState(null);
   const [pickupSearchInput, setPickupSearchInput] = useState('');
   const [pickupSearch, setPickupSearch] = useState('');
   const [pickupDate, setPickupDate] = useState('');
   const [pickupsLoading, setPickupsLoading] = useState(true);
   const [pickupsError, setPickupsError] = useState(null);
+  const pickupRequestSeqRef = useRef(0);
 
   // Collection History state
   const [collections, setCollections] = useState([]);
@@ -231,6 +248,7 @@ export default function PartnerDashboard() {
 
   const loadAssignedPickups = useCallback(
     async ({ signal } = {}) => {
+      const requestSeq = ++pickupRequestSeqRef.current;
       setPickupsLoading(true);
       setPickupsError(null);
       try {
@@ -243,13 +261,22 @@ export default function PartnerDashboard() {
           },
           { signal }
         );
-        setPickups(res?.pickups || []);
+        if (requestSeq !== pickupRequestSeqRef.current) {
+          return null;
+        }
+        const nextPickups = res?.pickups || [];
+        setPickups(nextPickups);
+        setServerStageCounts(res?.stageCounts || null);
+        return { pickups: nextPickups, stageCounts: res?.stageCounts || null };
       } catch (err) {
-        if (err?.name !== 'AbortError') {
+        if (err?.name !== 'AbortError' && requestSeq === pickupRequestSeqRef.current) {
           setPickupsError(formatApiErrorMessage(err, 'Failed to load assigned pickups.'));
         }
+        return null;
       } finally {
-        setPickupsLoading(false);
+        if (requestSeq === pickupRequestSeqRef.current) {
+          setPickupsLoading(false);
+        }
       }
     },
     [pickupDate, pickupSearch]
@@ -299,23 +326,26 @@ export default function PartnerDashboard() {
     return () => controller.abort();
   }, [activeTab, loadAssignedPickups, loadCollections]);
 
-  // Group pickups by operational stage
-  const groupedPickups = useMemo(() => {
+  // Group pickups by canonical operational stage (matches backend status definitions)
+  const groupedPickups = useMemo(() => groupPartnerPickups(pickups), [pickups]);
+
+  const hasPickupFilter = Boolean(pickupSearch || pickupDate);
+  const stageCounts = useMemo(() => {
+    if (!hasPickupFilter && serverStageCounts) {
+      return {
+        newAssignments: Number(serverStageCounts.newAssignments ?? 0),
+        activePickup: Number(serverStageCounts.activePickup ?? 0),
+        recyclerDelivery: Number(serverStageCounts.recyclerDelivery ?? 0),
+        history: Number(serverStageCounts.history ?? 0),
+      };
+    }
     return {
-      newAssignments: pickups.filter((p) => p.status === 'ASSIGNED'),
-      activePickup: pickups.filter((p) =>
-        ['ACCEPTED', 'PICKUP_IN_PROGRESS'].includes(p.status)
-      ),
-      recyclerDelivery: pickups.filter((p) =>
-        ['COLLECTED', 'DELIVERY_IN_PROGRESS', 'AWAITING_RECYCLER_VERIFICATION'].includes(
-          p.status
-        )
-      ),
-      history: pickups.filter((p) =>
-        ['DELIVERED', 'RECYCLED', 'CANCELLED'].includes(p.status)
-      ),
+      newAssignments: groupedPickups.newAssignments.length,
+      activePickup: groupedPickups.activePickup.length,
+      recyclerDelivery: groupedPickups.recyclerDelivery.length,
+      history: groupedPickups.history.length,
     };
-  }, [pickups]);
+  }, [hasPickupFilter, serverStageCounts, groupedPickups]);
 
   const handleToggleAvailability = async () => {
     if (!profile) return;
@@ -326,6 +356,9 @@ export default function PartnerDashboard() {
     try {
       const res = await updatePartnerAvailability(nextStatus);
       setProfile(res?.profile || { ...profile, availabilityStatus: nextStatus });
+      if (nextStatus === 'AVAILABLE') {
+        loadAssignedPickups();
+      }
       setFeedback({
         variant: 'success',
         title: `Availability: ${nextStatus}`,
@@ -401,7 +434,25 @@ export default function PartnerDashboard() {
       }
 
       const res = await updatePartnerLocation(payload);
-      if (res?.profile) setProfile(res.profile);
+      if (res?.profile) {
+        setProfile(res.profile);
+        setLocationForm({
+          serviceArea: res.profile.serviceArea || '',
+          serviceRadiusKm: String(res.profile.serviceRadiusKm ?? 25),
+          maxActiveJobs: String(res.profile.maxActiveJobs ?? 3),
+          latitude:
+            res.profile.latitude !== null && res.profile.latitude !== undefined
+              ? String(res.profile.latitude)
+              : '',
+          longitude:
+            res.profile.longitude !== null && res.profile.longitude !== undefined
+              ? String(res.profile.longitude)
+              : '',
+        });
+        if (res.profile.availabilityStatus === 'AVAILABLE') {
+          loadAssignedPickups();
+        }
+      }
       setFeedback({
         variant: 'success',
         title: 'Dispatch Location Saved',
@@ -466,63 +517,124 @@ export default function PartnerDashboard() {
   };
 
   const handleConfirmAccept = async () => {
-    if (!acceptTarget) return;
+    if (!acceptTarget || accepting) return;
+    const targetPickup = acceptTarget;
     setAccepting(true);
+    setBusyPickupId(targetPickup.id);
     setFeedback(null);
     try {
-      const res = await acceptPartnerPickup(acceptTarget.id);
+      const res = await acceptPartnerPickup(targetPickup.id);
+      const updatedPickup = res?.pickup || null;
+      if (updatedPickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, updatedPickup));
+        setServerStageCounts(null);
+      }
+      setAcceptTarget(null);
+      setActiveTab('active-pickup');
       setFeedback({
         variant: 'success',
         title: 'Assignment Accepted',
-        message: `You accepted pickup ${res?.pickup?.requestCode || acceptTarget.requestCode}. Proceed to Active Pickup to start travel and collect the e-waste.`,
+        message: `You accepted pickup ${updatedPickup?.requestCode || targetPickup.requestCode}. Proceed to Active Pickup to start travel and collect the e-waste.`,
       });
-      setAcceptTarget(null);
       await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
-      setActiveTab('active-pickup');
     } catch (err) {
-      setFeedback({
-        variant: 'error',
-        title: 'Unable to Accept Assignment',
-        message: formatApiErrorMessage(err, 'Failed to accept pickup assignment.'),
-      });
+      const isConflictOrMissing = err?.status === 409 || err?.status === 404;
+      if (isConflictOrMissing) {
+        setAcceptTarget(null);
+        const [refreshed] = await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+        const refreshedPickup = refreshed?.pickups?.find((item) => item.id === targetPickup.id);
+        const alreadyAccepted =
+          err?.details?.code === 'ALREADY_ACCEPTED' ||
+          /already been accepted/i.test(err?.message || '') ||
+          isPickupAccepted(refreshedPickup);
+
+        if (alreadyAccepted) {
+          setActiveTab('active-pickup');
+          setFeedback({
+            variant: 'info',
+            title: 'Assignment Already Accepted',
+            message: `Pickup ${targetPickup.requestCode} was already accepted and has been synced to Active Pickups.`,
+          });
+        } else {
+          setFeedback({
+            variant: 'error',
+            title: 'Assignment State Updated',
+            message: formatApiErrorMessage(
+              err,
+              'This assignment is no longer available to accept. Your list has been refreshed.'
+            ),
+          });
+        }
+      } else {
+        setFeedback({
+          variant: 'error',
+          title: 'Unable to Accept Assignment',
+          message: formatApiErrorMessage(err, 'Failed to accept pickup assignment.'),
+        });
+      }
     } finally {
       setAccepting(false);
+      setBusyPickupId(null);
     }
   };
 
   const handleConfirmReject = async () => {
-    if (!rejectTarget) return;
+    if (!rejectTarget || rejecting) return;
+    const targetPickup = rejectTarget;
     setRejectError(null);
     if (!rejectReason || rejectReason.trim().length < 5) {
       setRejectError('Please provide a clear rejection reason (at least 5 characters).');
       return;
     }
     setRejecting(true);
+    setBusyPickupId(targetPickup.id);
     setFeedback(null);
     try {
-      const res = await rejectPartnerPickup(rejectTarget.id, { reason: rejectReason });
+      const res = await rejectPartnerPickup(targetPickup.id, { reason: rejectReason });
+      setPickups((prev) => removePartnerPickup(prev, targetPickup.id));
+      setServerStageCounts(null);
       setFeedback({
         variant: 'info',
         title: 'Assignment Rejected',
         message:
           res?.message ||
-          `Pickup ${rejectTarget.requestCode} rejected and sent for automatic reassignment.`,
+          `Pickup ${targetPickup.requestCode} rejected and sent for automatic reassignment.`,
       });
       setRejectTarget(null);
       setRejectReason('');
       await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
     } catch (err) {
-      setRejectError(formatApiErrorMessage(err, 'Failed to reject assignment.'));
+      if (err?.status === 409 || err?.status === 404) {
+        setRejectTarget(null);
+        setRejectReason('');
+        await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+        setFeedback({
+          variant: 'error',
+          title: 'Assignment State Updated',
+          message: formatApiErrorMessage(
+            err,
+            'This assignment could not be rejected because its status changed. Your list has been refreshed.'
+          ),
+        });
+      } else {
+        setRejectError(formatApiErrorMessage(err, 'Failed to reject assignment.'));
+      }
     } finally {
       setRejecting(false);
+      setBusyPickupId(null);
     }
   };
 
   const handleStartPickup = async (pickup) => {
+    if (busyPickupId) return;
     setBusyPickupId(pickup.id);
     setFeedback(null);
     try {
-      await startPartnerPickup(pickup.id);
+      const res = await startPartnerPickup(pickup.id);
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+        setServerStageCounts(null);
+      }
       setFeedback({
         variant: 'success',
         title: 'Pickup Started',
@@ -530,6 +642,9 @@ export default function PartnerDashboard() {
       });
       await loadAssignedPickups();
     } catch (err) {
+      if (err?.status === 409 || err?.status === 404) {
+        await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+      }
       setFeedback({
         variant: 'error',
         title: 'Unable to Start Pickup',
@@ -552,7 +667,8 @@ export default function PartnerDashboard() {
 
   const handleCollectSubmit = async (e) => {
     e.preventDefault();
-    if (!collectTarget) return;
+    if (!collectTarget || collecting) return;
+    const targetPickup = collectTarget;
     setCollectError(null);
     const weightVal = Number(collectWeight);
     if (!Number.isFinite(weightVal) || weightVal <= 0 || weightVal > 10000) {
@@ -563,23 +679,30 @@ export default function PartnerDashboard() {
     setCollecting(true);
     setFeedback(null);
     try {
-      const res = await submitPartnerCollection(collectTarget.id, {
+      const res = await submitPartnerCollection(targetPickup.id, {
         actualWeightKg: weightVal,
         notes: collectNotes,
         collectedDeviceItems: collectDevices.length > 0 ? collectDevices : undefined,
         proofPhoto: collectPhoto || undefined,
       });
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+        setServerStageCounts(null);
+      }
+      setCollectTarget(null);
+      setActiveTab('recycler-delivery');
       setFeedback({
         variant: 'success',
         title: 'Collection Recorded — Proceed to Recycler Delivery',
         message:
           res?.message ||
-          `Collected ${weightVal} kg for ${collectTarget.requestCode}. Please deliver to the assigned recycling centre.`,
+          `Collected ${weightVal} kg for ${targetPickup.requestCode}. Please deliver to the assigned recycling centre.`,
       });
-      setCollectTarget(null);
       await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
-      setActiveTab('recycler-delivery');
     } catch (err) {
+      if (err?.status === 409 || err?.status === 404) {
+        await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+      }
       setCollectError(formatApiErrorMessage(err, 'Failed to submit collection record.'));
     } finally {
       setCollecting(false);
@@ -587,10 +710,15 @@ export default function PartnerDashboard() {
   };
 
   const handleStartDelivery = async (pickup) => {
+    if (busyPickupId) return;
     setBusyPickupId(pickup.id);
     setFeedback(null);
     try {
-      await startPartnerDelivery(pickup.id);
+      const res = await startPartnerDelivery(pickup.id);
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+        setServerStageCounts(null);
+      }
       setFeedback({
         variant: 'success',
         title: 'Delivery Started',
@@ -598,10 +726,208 @@ export default function PartnerDashboard() {
       });
       await loadAssignedPickups();
     } catch (err) {
+      if (err?.status === 409 || err?.status === 404) {
+        await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+      }
       setFeedback({
         variant: 'error',
         title: 'Unable to Start Delivery',
         message: formatApiErrorMessage(err, 'Failed to start delivery.'),
+      });
+    } finally {
+      setBusyPickupId(null);
+    }
+  };
+
+  const [togglingLocationSharing, setTogglingLocationSharing] = useState(false);
+  const [pingingLocation, setPingingLocation] = useState(false);
+  const [gpsStatusNote, setGpsStatusNote] = useState(null);
+
+  const handleSendLiveGpsPing = useCallback(
+    ({ silent = false } = {}) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        if (!silent) {
+          setGpsStatusNote(
+            'Browser geolocation is unavailable on this device. Journey tracking relies on manual milestone updates.'
+          );
+        }
+        return;
+      }
+
+      if (!silent) setPingingLocation(true);
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const res = await sendPartnerLocationPing({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracyM: pos.coords.accuracy,
+            });
+            if (res?.profile) {
+              setProfile(res.profile);
+            }
+            setGpsStatusNote(
+              `Live browser GPS ping synced at ${new Date().toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              })} (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}).`
+            );
+          } catch (err) {
+            if (!silent) {
+              setGpsStatusNote(
+                formatApiErrorMessage(err, 'Unable to record live GPS ping.')
+              );
+            }
+          } finally {
+            if (!silent) setPingingLocation(false);
+          }
+        },
+        () => {
+          if (!silent) {
+            setGpsStatusNote(
+              'Browser GPS permission was denied or timed out. Tracking continues honestly using verified manual milestone buttons.'
+            );
+            setPingingLocation(false);
+          }
+        },
+        { enableHighAccuracy: false, timeout: 8000 }
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!profile?.locationSharingEnabled) return undefined;
+    const timer = setInterval(() => {
+      handleSendLiveGpsPing({ silent: true });
+    }, 45000);
+    return () => clearInterval(timer);
+  }, [profile?.locationSharingEnabled, handleSendLiveGpsPing]);
+
+  const handleToggleLocationSharing = async () => {
+    if (!profile || togglingLocationSharing) return;
+    const nextEnabled = !profile.locationSharingEnabled;
+    setTogglingLocationSharing(true);
+    setFeedback(null);
+    try {
+      const res = await updatePartnerLocationSharing(nextEnabled);
+      if (res?.profile) {
+        setProfile(res.profile);
+      } else {
+        setProfile((prev) =>
+          prev ? { ...prev, locationSharingEnabled: nextEnabled } : prev
+        );
+      }
+      if (nextEnabled) {
+        handleSendLiveGpsPing({ silent: false });
+      } else {
+        setGpsStatusNote(
+          'Live browser GPS location sharing is disabled. Citizens see manual milestone progress only.'
+        );
+      }
+      setFeedback({
+        variant: 'success',
+        title: nextEnabled
+          ? 'Live Browser GPS Sharing Enabled'
+          : 'Live Browser GPS Sharing Disabled',
+        message: res?.message,
+      });
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        title: 'Location Sharing Update Failed',
+        message: formatApiErrorMessage(
+          err,
+          'Unable to toggle live browser location sharing.'
+        ),
+      });
+    } finally {
+      setTogglingLocationSharing(false);
+    }
+  };
+
+  const handleMarkArrivedAtPickup = async (pickup) => {
+    if (busyPickupId) return;
+    setBusyPickupId(pickup.id);
+    setFeedback(null);
+    try {
+      const res = await markPartnerArrivedAtPickup(pickup.id);
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+      }
+      setFeedback({
+        variant: 'success',
+        title: 'Arrived at Pickup Location',
+        message:
+          res?.message ||
+          `Arrival recorded for ${pickup.requestCode}. Proceed to inspect and weigh the e-waste.`,
+      });
+      await loadAssignedPickups();
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        title: 'Unable to Record Arrival',
+        message: formatApiErrorMessage(err, 'Failed to record arrival at pickup.'),
+      });
+    } finally {
+      setBusyPickupId(null);
+    }
+  };
+
+  const handleStartCollectionAtPickup = async (pickup) => {
+    if (busyPickupId) return;
+    setBusyPickupId(pickup.id);
+    setFeedback(null);
+    try {
+      const res = await startPartnerCollectionAtPickup(pickup.id);
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+      }
+      setFeedback({
+        variant: 'success',
+        title: 'On-Site Collection & Weighing Started',
+        message:
+          res?.message ||
+          `Collection inspection started for ${pickup.requestCode}. Click "Record Collection" once weighed.`,
+      });
+      await loadAssignedPickups();
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        title: 'Unable to Start Collection Milestone',
+        message: formatApiErrorMessage(err, 'Failed to record collection start.'),
+      });
+    } finally {
+      setBusyPickupId(null);
+    }
+  };
+
+  const handleMarkArrivedAtRecycler = async (pickup) => {
+    if (busyPickupId) return;
+    setBusyPickupId(pickup.id);
+    setFeedback(null);
+    try {
+      const res = await markPartnerArrivedAtRecycler(pickup.id);
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+      }
+      setFeedback({
+        variant: 'success',
+        title: 'Arrived at Designated Recycling Centre',
+        message:
+          res?.message ||
+          `Arrival at recycling centre recorded for ${pickup.requestCode}. Click "Confirm Delivery" to submit handover weight.`,
+      });
+      await loadAssignedPickups();
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        title: 'Unable to Record Recycler Arrival',
+        message: formatApiErrorMessage(
+          err,
+          'Failed to record arrival at recycling centre.'
+        ),
       });
     } finally {
       setBusyPickupId(null);
@@ -628,7 +954,8 @@ export default function PartnerDashboard() {
 
   const handleDeliverSubmit = async (e) => {
     e.preventDefault();
-    if (!deliverTarget) return;
+    if (!deliverTarget || delivering) return;
+    const targetPickup = deliverTarget;
     setDeliverError(null);
     const weightVal = Number(deliverWeight);
     if (!Number.isFinite(weightVal) || weightVal <= 0 || weightVal > 10000) {
@@ -643,22 +970,29 @@ export default function PartnerDashboard() {
     setDelivering(true);
     setFeedback(null);
     try {
-      const res = await submitPartnerDelivery(deliverTarget.id, {
+      const res = await submitPartnerDelivery(targetPickup.id, {
         deliveredWeightKg: weightVal,
         acknowledgementRef: deliverRef,
         deliveryNotes: deliverNotes,
         proofPhoto: deliverPhoto || undefined,
       });
+      if (res?.pickup) {
+        setPickups((prev) => upsertPartnerPickup(prev, res.pickup));
+        setServerStageCounts(null);
+      }
+      setDeliverTarget(null);
       setFeedback({
         variant: 'success',
         title: 'Delivery Submitted for Recycler Verification',
         message:
           res?.message ||
-          `Consignment ${deliverTarget.requestCode} handed over (${weightVal} kg). Waiting for recycler receipt confirmation.`,
+          `Consignment ${targetPickup.requestCode} handed over (${weightVal} kg). Waiting for recycler receipt confirmation.`,
       });
-      setDeliverTarget(null);
       await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
     } catch (err) {
+      if (err?.status === 409 || err?.status === 404) {
+        await Promise.all([loadAssignedPickups(), loadPartnerProfile()]);
+      }
       setDeliverError(formatApiErrorMessage(err, 'Failed to confirm recycler delivery.'));
     } finally {
       setDelivering(false);
@@ -733,6 +1067,18 @@ export default function PartnerDashboard() {
                       {p.requestCode}
                     </span>
                     <StatusIndicator status={p.status} />
+                    {p.arrivedAtPickupAt && p.status === 'PICKUP_IN_PROGRESS' && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        {p.collectionStartedAt
+                          ? 'On-Site Weighing Started'
+                          : 'Arrived at Pickup Site'}
+                      </span>
+                    )}
+                    {p.arrivedAtRecyclerAt && p.status === 'DELIVERY_IN_PROGRESS' && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Arrived at Recycling Centre
+                      </span>
+                    )}
                     {p.assignmentDistanceKm !== null && (
                       <span className="inline-flex items-center gap-1 text-xs font-mono text-[#087F8C] dark:text-[#54D6BE]">
                         <MapPin className="w-3.5 h-3.5" />
@@ -868,11 +1214,12 @@ export default function PartnerDashboard() {
                     <span>Details</span>
                   </Button>
 
-                  {stage === 'new' && p.status === 'ASSIGNED' && (
+                  {stage === 'new' && p.status === 'ASSIGNED' && !isPickupAccepted(p) && (
                     <>
                       <Button
                         variant="primary"
                         size="sm"
+                        disabled={isBusy || accepting || rejecting}
                         onClick={() => setAcceptTarget(p)}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -881,6 +1228,7 @@ export default function PartnerDashboard() {
                       <Button
                         variant="ghost"
                         size="sm"
+                        disabled={isBusy || accepting || rejecting}
                         className="text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
                         onClick={() => {
                           setRejectTarget(p);
@@ -894,24 +1242,58 @@ export default function PartnerDashboard() {
                     </>
                   )}
 
-                  {stage === 'active' && p.status === 'ACCEPTED' && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isBusy}
-                      onClick={() => handleStartPickup(p)}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5" />
-                      )}
-                      <span>Start Pickup</span>
-                    </Button>
-                  )}
+                  {stage === 'active' &&
+                    (p.status === 'ACCEPTED' ||
+                      (p.status === 'ASSIGNED' && isPickupAccepted(p))) && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleStartPickup(p)}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>Start Pickup</span>
+                      </Button>
+                    )}
 
                   {stage === 'active' &&
-                    ['ACCEPTED', 'PICKUP_IN_PROGRESS'].includes(p.status) &&
+                    p.status === 'PICKUP_IN_PROGRESS' &&
+                    !p.arrivedAtPickupAt &&
+                    !p.collectionRecord && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleMarkArrivedAtPickup(p)}
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Mark Arrived at Pickup</span>
+                      </Button>
+                    )}
+
+                  {stage === 'active' &&
+                    p.status === 'PICKUP_IN_PROGRESS' &&
+                    p.arrivedAtPickupAt &&
+                    !p.collectionStartedAt &&
+                    !p.collectionRecord && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleStartCollectionAtPickup(p)}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Start Collection</span>
+                      </Button>
+                    )}
+
+                  {stage === 'active' &&
+                    (['ACCEPTED', 'PICKUP_IN_PROGRESS'].includes(p.status) ||
+                      (p.status === 'ASSIGNED' && isPickupAccepted(p))) &&
                     !p.collectionRecord && (
                       <Button
                         variant="primary"
@@ -938,6 +1320,20 @@ export default function PartnerDashboard() {
                       <span>Start Delivery</span>
                     </Button>
                   )}
+
+                  {stage === 'delivery' &&
+                    p.status === 'DELIVERY_IN_PROGRESS' &&
+                    !p.arrivedAtRecyclerAt && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleMarkArrivedAtRecycler(p)}
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Mark Arrived at Recycler</span>
+                      </Button>
+                    )}
 
                   {stage === 'delivery' && p.status === 'DELIVERY_IN_PROGRESS' && (
                     <Button
@@ -1032,6 +1428,88 @@ export default function PartnerDashboard() {
         </Card>
       </div>
 
+      {/* Live Browser GPS Location Sharing Consent & Status Banner */}
+      <Card padding="p-4" className="border-[#087F8C]/30 bg-[#F5F9F8] dark:bg-[#172226]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#123F46] dark:text-[#EAF3F3]">
+                <Radio
+                  className={`w-3.5 h-3.5 ${
+                    profile?.locationSharingEnabled
+                      ? 'text-emerald-600 animate-pulse'
+                      : 'text-[#25343A]/50'
+                  }`}
+                />
+                Browser GPS Live Location Sharing
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                  profile?.locationSharingEnabled
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {profile?.locationSharingEnabled ? 'SHARING ENABLED' : 'SHARING OFF'}
+              </span>
+              {profile?.lastLocationUpdatedAt && (
+                <span className="text-[11px] font-mono text-[#25343A]/70 dark:text-[#A9BEC0]">
+                  Last GPS update:{' '}
+                  {new Date(profile.lastLocationUpdatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#25343A]/75 dark:text-[#A9BEC0]">
+              EcoTrack captures your browser GPS only while Location Sharing is enabled so citizens with active pickups and dispatch monitors can view live journey progress. Tracking may pause if your browser tab is closed or backgrounded; physical collection and delivery always require explicit confirmation.
+            </p>
+            {gpsStatusNote && (
+              <p className="text-[11px] font-mono text-[#087F8C] dark:text-[#54D6BE]">
+                {gpsStatusNote}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              variant={profile?.locationSharingEnabled ? 'secondary' : 'primary'}
+              size="sm"
+              disabled={profileLoading || togglingLocationSharing}
+              onClick={handleToggleLocationSharing}
+            >
+              {togglingLocationSharing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Radio className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {profile?.locationSharingEnabled
+                  ? 'Disable GPS Sharing'
+                  : 'Enable Live GPS Sharing'}
+              </span>
+            </Button>
+
+            {profile?.locationSharingEnabled && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={pingingLocation}
+                onClick={() => handleSendLiveGpsPing({ silent: false })}
+              >
+                {pingingLocation ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <MapPin className="w-3.5 h-3.5" />
+                )}
+                <span>Send GPS Ping Now</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </Card>
+
       {/* Stage Count Quick Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <button
@@ -1045,7 +1523,7 @@ export default function PartnerDashboard() {
         >
           <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">New Assignments</p>
           <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
-            {groupedPickups.newAssignments.length}
+            {stageCounts.newAssignments}
           </p>
         </button>
 
@@ -1060,7 +1538,7 @@ export default function PartnerDashboard() {
         >
           <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Active Pickups</p>
           <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
-            {groupedPickups.activePickup.length}
+            {stageCounts.activePickup}
           </p>
         </button>
 
@@ -1075,7 +1553,7 @@ export default function PartnerDashboard() {
         >
           <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Recycler Delivery</p>
           <p className="mt-1.5 text-2xl font-bold font-mono text-[#087F8C] dark:text-[#54D6BE]">
-            {groupedPickups.recyclerDelivery.length}
+            {stageCounts.recyclerDelivery}
           </p>
         </button>
 
@@ -1090,7 +1568,7 @@ export default function PartnerDashboard() {
         >
           <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0]">Delivery History</p>
           <p className="mt-1.5 text-2xl font-bold font-mono text-[#123F46] dark:text-[#EAF3F3]">
-            {groupedPickups.history.length}
+            {stageCounts.history}
           </p>
         </button>
       </div>
@@ -1437,6 +1915,11 @@ export default function PartnerDashboard() {
             </form>
           </Card>
         </div>
+      )}
+
+      {/* TAB 7: ECOTRACK AI ASSISTANT */}
+      {activeTab === 'ai-assistant' && (
+        <AiAssistantPanel userRole={user?.role || 'COLLECTION_PARTNER'} />
       )}
 
       {/* Details Modal */}

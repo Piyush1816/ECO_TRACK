@@ -27,3 +27,18 @@ export const bootstrapRateLimiter = rateLimit({
     error: 'Too many bootstrap attempts from this address. Please try again later.',
   },
 });
+
+/**
+ * Rate-limits POST /api/v1/ai/ask requests per IP / user to prevent automated
+ * quota exhaustion against the server-side Gemini API.
+ */
+export const aiAskRateLimiter = rateLimit({
+  windowMs: env.ai?.rateLimitWindowMs || 60 * 1000,
+  max: env.ai?.rateLimitMax || 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Too many AI assistant requests. Please wait a minute before asking another question.',
+  },
+});
+

@@ -729,29 +729,36 @@ test('15. Delivery submission requires acknowledgementRef & deliveredWeightKg an
 // 16. Citizen Pickup Create Validator Stage 9 Location & Security Rules
 // ---------------------------------------------------------------------------
 test('16. Citizen pickup validator supports optional GPS/serviceArea and blocks forged partner/recycler IDs', () => {
-  const valid = validateCreatePickupPayload({
-    categoryCode: 'IT_COMPUTERS',
-    deviceItems: [{ name: 'Laptop', quantity: 1 }],
-    estimatedWeightKg: 2.5,
-    preferredPickupDate: '2026-12-01',
-    pickupAddress: 'Tower B, Sector 18, Noida',
-    pickupLatitude: 28.5706,
-    pickupLongitude: 77.3272,
-    serviceArea: 'Sector 18, Noida',
-  });
+  const refDate = new Date('2026-12-01T00:00:00Z');
+  const valid = validateCreatePickupPayload(
+    {
+      categoryCode: 'IT_COMPUTERS',
+      deviceItems: [{ name: 'Laptop', quantity: 1 }],
+      estimatedWeightKg: 2.5,
+      preferredPickupDate: '2026-12-01',
+      pickupAddress: 'Tower B, Sector 18, Noida',
+      pickupLatitude: 28.5706,
+      pickupLongitude: 77.3272,
+      serviceArea: 'Sector 18, Noida',
+    },
+    { referenceDate: refDate }
+  );
   assert.equal(valid.ok, true);
   assert.equal(valid.data.pickupLatitude, 28.5706);
   assert.equal(valid.data.serviceArea, 'Sector 18, Noida');
 
-  const forgedDispatch = validateCreatePickupPayload({
-    categoryCode: 'IT_COMPUTERS',
-    deviceItems: [{ name: 'Laptop', quantity: 1 }],
-    estimatedWeightKg: 2.5,
-    preferredPickupDate: '2026-12-01',
-    pickupAddress: 'Tower B, Sector 18, Noida',
-    assignedPartnerId: '00000000-0000-4000-8000-000000000202',
-    status: 'DELIVERED',
-  });
+  const forgedDispatch = validateCreatePickupPayload(
+    {
+      categoryCode: 'IT_COMPUTERS',
+      deviceItems: [{ name: 'Laptop', quantity: 1 }],
+      estimatedWeightKg: 2.5,
+      preferredPickupDate: '2026-12-01',
+      pickupAddress: 'Tower B, Sector 18, Noida',
+      assignedPartnerId: '00000000-0000-4000-8000-000000000202',
+      status: 'DELIVERED',
+    },
+    { referenceDate: refDate }
+  );
   assert.equal(forgedDispatch.ok, false);
   assert.equal(forgedDispatch.statusCode, 403);
 });

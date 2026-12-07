@@ -74,4 +74,21 @@ export const env = {
       Number.parseFloat(process.env.DISPATCH_DEFAULT_RADIUS_KM || '25')
     ),
   },
+  ai: {
+    apiKey: (process.env.GEMINI_API_KEY || '').trim(),
+    model: (process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim(),
+    timeoutMs: Math.max(
+      2000,
+      Number.parseInt(process.env.AI_REQUEST_TIMEOUT_MS || '20000', 10)
+    ),
+    rateLimitWindowMs: Math.max(
+      1000,
+      Number.parseInt(process.env.AI_RATE_LIMIT_WINDOW_MS || '60000', 10)
+    ),
+    rateLimitMax: Math.max(
+      1,
+      Number.parseInt(process.env.AI_RATE_LIMIT_MAX || '20', 10)
+    ),
+  },
 };
+

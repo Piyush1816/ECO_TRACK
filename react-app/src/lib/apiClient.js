@@ -16,10 +16,23 @@ let inMemoryToken = null;
 let unauthorizedHandler = null;
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, details = null, isNetworkError = false } = {}) {
+  constructor(
+    message,
+    {
+      status = 0,
+      code = null,
+      category = null,
+      diagnostics = null,
+      details = null,
+      isNetworkError = false,
+    } = {}
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
+    this.category = category;
+    this.diagnostics = diagnostics;
     this.details = details;
     this.isNetworkError = isNetworkError;
   }
@@ -164,6 +177,9 @@ export async function apiRequest(
       `Request failed with status ${response.status}.`;
     const apiError = new ApiError(errorMessage, {
       status: response.status,
+      code: data?.code ?? null,
+      category: data?.category ?? data?.diagnostics?.category ?? null,
+      diagnostics: data?.diagnostics ?? null,
       details: data?.details ?? null,
     });
 

@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import { query, withTransaction, ensureLogisticsDispatchSchema } from '../config/db.js';
+import {
+  query,
+  withTransaction,
+  ensureLogisticsDispatchSchema,
+  ensureBatchRecoverySchema,
+} from '../config/db.js';
 import {
   ROLES,
   PICKUP_STATUSES,
@@ -57,8 +62,20 @@ export function formatRecyclingBatch(row, items = null) {
     processingMethod: row.processing_method ?? null,
     status: row.status,
     verifiedBy: row.verified_by ?? null,
+    verifiedByName: row.verified_by_name ?? null,
     verifiedAt: row.verified_at ?? null,
+    reviewReason: row.review_reason ?? null,
     notes: row.notes ?? null,
+    replacesBatchId: row.replaces_batch_id ?? null,
+    replacesBatchCode: row.replaces_batch_code ?? null,
+    recoveryAuthorizationId: row.recovery_authorization_id ?? null,
+    replacementBatch: row.replacement_batch_id
+      ? {
+          id: row.replacement_batch_id,
+          batchCode: row.replacement_batch_code ?? null,
+          status: row.replacement_batch_status ?? null,
+        }
+      : null,
     itemCount: row.item_count !== undefined ? Number(row.item_count) : undefined,
     hasEprCreditIssued:
       row.has_epr_credit_issued !== undefined
@@ -111,17 +128,32 @@ const BATCH_SELECT = `
     rb.processing_method,
     rb.status,
     rb.verified_by,
+    verifier.full_name AS verified_by_name,
     rb.verified_at,
+    rb.review_reason,
     rb.notes,
+    rb.replaces_batch_id,
+    orig.batch_code AS replaces_batch_code,
+    rb.recovery_authorization_id,
+    repl.id AS replacement_batch_id,
+    repl.batch_code AS replacement_batch_code,
+    repl.status AS replacement_batch_status,
     rb.created_at,
     rb.updated_at,
-    (SELECT COUNT(*)::int FROM recycling_batch_items rbi WHERE rbi.recycling_batch_id = rb.id) AS item_count,
+    (
+      SELECT COUNT(*)::int
+      FROM recycling_batch_items rbi
+      WHERE rbi.recycling_batch_id = COALESCE(rb.replaces_batch_id, rb.id)
+    ) AS item_count,
     EXISTS (
       SELECT 1 FROM epr_ledger el
       WHERE el.recycling_batch_id = rb.id AND el.entry_type = 'CREDIT_ISSUED'
     ) AS has_epr_credit_issued
   FROM recycling_batches rb
   INNER JOIN users recycler ON recycler.id = rb.recycler_id
+  LEFT JOIN users verifier ON verifier.id = rb.verified_by
+  LEFT JOIN recycling_batches orig ON orig.id = rb.replaces_batch_id
+  LEFT JOIN recycling_batches repl ON repl.replaces_batch_id = rb.id
 `;
 
 async function fetchBatchItems(dbClient, batchId) {
@@ -166,8 +198,9 @@ async function fetchHydratedBatchById(dbClient, batchId, requester) {
     return null;
   }
 
-  const items = await fetchBatchItems(dbClient, batchId);
-  return formatRecyclingBatch(result.rows[0], items);
+  const row = result.rows[0];
+  const items = await fetchBatchItems(dbClient, row.replaces_batch_id || batchId);
+  return formatRecyclingBatch(row, items);
 }
 
 /**
@@ -397,6 +430,7 @@ export async function listRecyclingBatches({
   dateFrom = null,
   dateTo = null,
 }) {
+  await ensureBatchRecoverySchema();
   const conditions = [];
   const params = [];
 
@@ -468,6 +502,7 @@ export async function listRecyclingBatches({
  * Enforces recycler ownership unless requester is ADMIN; returns 404 otherwise.
  */
 export async function getRecyclingBatchById({ requester, batchId }) {
+  await ensureBatchRecoverySchema();
   const batch = await fetchHydratedBatchById(null, batchId, requester);
   if (!batch) {
     throw createHttpError(404, 'Recycling batch not found.');
@@ -480,9 +515,22 @@ export async function getRecyclingBatchById({ requester, batchId }) {
  * Blocks edits once VERIFIED, REJECTED, or once EPR ledger entries exist.
  */
 export async function updateRecyclingBatch({ recyclerId, batchId, updates }) {
+  if (
+    updates &&
+    (updates.status === RECYCLING_BATCH_STATUSES.VERIFIED ||
+      updates.status === RECYCLING_BATCH_STATUSES.REJECTED)
+  ) {
+    throw createHttpError(
+      403,
+      'Recyclers cannot verify or reject recycling batches. Batch review is restricted to administrators.'
+    );
+  }
+
+  await ensureBatchRecoverySchema();
+
   return withTransaction(async (client) => {
     const existingResult = await client.query(
-      `SELECT id, recycler_id, status, total_input_weight_kg, recovered_weight_kg, residue_weight_kg, processed_date
+      `SELECT id, recycler_id, status, total_input_weight_kg, recovered_weight_kg, residue_weight_kg, processed_date, replaces_batch_id, recovery_authorization_id
        FROM recycling_batches
        WHERE id = $1 AND recycler_id = $2
        FOR UPDATE`,
@@ -505,9 +553,12 @@ export async function updateRecyclingBatch({ recyclerId, batchId, updates }) {
       );
     }
 
+    const batchIdsToCheckLedger = existing.replaces_batch_id
+      ? [batchId, existing.replaces_batch_id]
+      : [batchId];
     const ledgerCheck = await client.query(
-      `SELECT id FROM epr_ledger WHERE recycling_batch_id = $1 FOR UPDATE`,
-      [batchId]
+      `SELECT id FROM epr_ledger WHERE recycling_batch_id = ANY($1::uuid[]) FOR UPDATE`,
+      [batchIdsToCheckLedger]
     );
 
     if (ledgerCheck.rows.length > 0) {
@@ -527,13 +578,14 @@ export async function updateRecyclingBatch({ recyclerId, batchId, updates }) {
     }
 
     // Verify linked collection records remain VERIFIED and compute authoritative collected total
+    const effectiveItemsBatchId = existing.replaces_batch_id || batchId;
     const linkedRecordsResult = await client.query(
       `SELECT cr.id, cr.actual_weight_kg, cr.verification_status
        FROM recycling_batch_items rbi
        INNER JOIN collection_records cr ON cr.id = rbi.collection_record_id
        WHERE rbi.recycling_batch_id = $1
        FOR UPDATE OF cr`,
-      [batchId]
+      [effectiveItemsBatchId]
     );
 
     if (linkedRecordsResult.rows.length === 0) {

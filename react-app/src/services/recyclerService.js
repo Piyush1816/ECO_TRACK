@@ -140,3 +140,54 @@ export function updateRecyclingBatch(batchId, updates) {
   }
   return apiPatch(`/recycling/batches/${encodeURIComponent(batchId)}`, payload);
 }
+
+export function listRecyclerRecoveryAuthorizations(
+  { page = 1, limit = 20, status = '' } = {},
+  { signal } = {}
+) {
+  return apiGet('/recycling/recovery-authorizations', {
+    query: { page, limit, status },
+    signal,
+  });
+}
+
+export function getRecyclerRecoveryAuthorizationById(authorizationId, { signal } = {}) {
+  return apiGet(
+    `/recycling/recovery-authorizations/${encodeURIComponent(authorizationId)}`,
+    { signal }
+  );
+}
+
+export function createReplacementBatchFromAuthorization(
+  authorizationId,
+  { batchCode, recoveredWeightKg, residueWeightKg, processingMethod, notes } = {}
+) {
+  const payload = {};
+  if (batchCode && batchCode.trim()) {
+    payload.batchCode = batchCode.trim().toUpperCase();
+  }
+  if (
+    recoveredWeightKg !== '' &&
+    recoveredWeightKg !== undefined &&
+    recoveredWeightKg !== null
+  ) {
+    payload.recoveredWeightKg = Number(recoveredWeightKg);
+  }
+  if (
+    residueWeightKg !== '' &&
+    residueWeightKg !== undefined &&
+    residueWeightKg !== null
+  ) {
+    payload.residueWeightKg = Number(residueWeightKg);
+  }
+  if (processingMethod && processingMethod.trim()) {
+    payload.processingMethod = processingMethod.trim();
+  }
+  if (notes && notes.trim()) {
+    payload.notes = notes.trim();
+  }
+  return apiPost(
+    `/recycling/recovery-authorizations/${encodeURIComponent(authorizationId)}/create-replacement`,
+    payload
+  );
+}

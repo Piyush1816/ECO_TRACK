@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { query, withTransaction } from '../config/db.js';
+import { query, withTransaction, ensureBatchRecoverySchema } from '../config/db.js';
 import {
   COLLECTION_VERIFICATION_STATUSES,
   RECYCLING_BATCH_STATUSES,
@@ -147,9 +147,11 @@ export async function createEprLedgerEntry({
   conversionBasis,
   auditNotes = null,
 }) {
+  await ensureBatchRecoverySchema();
+
   return withTransaction(async (client) => {
     const batchResult = await client.query(
-      `SELECT id, batch_code, status, total_input_weight_kg, recovered_weight_kg, residue_weight_kg
+      `SELECT id, batch_code, status, total_input_weight_kg, recovered_weight_kg, residue_weight_kg, replaces_batch_id, recovery_authorization_id
        FROM recycling_batches
        WHERE id = $1
        FOR UPDATE`,
@@ -169,14 +171,42 @@ export async function createEprLedgerEntry({
       );
     }
 
+    if (batch.replaces_batch_id) {
+      const origBatchResult = await client.query(
+        `SELECT id, status FROM recycling_batches WHERE id = $1 FOR UPDATE`,
+        [batch.replaces_batch_id]
+      );
+      if (
+        origBatchResult.rows.length === 0 ||
+        origBatchResult.rows[0].status !== RECYCLING_BATCH_STATUSES.REJECTED
+      ) {
+        throw createHttpError(
+          409,
+          'Replacement batch cannot generate EPR credits because its original batch is not in REJECTED status.'
+        );
+      }
+
+      const origEprCheck = await client.query(
+        `SELECT id FROM epr_ledger WHERE recycling_batch_id = $1 FOR UPDATE`,
+        [batch.replaces_batch_id]
+      );
+      if (origEprCheck.rows.length > 0) {
+        throw createHttpError(
+          409,
+          'Replacement batch cannot generate EPR credits because the original batch already has EPR ledger entries.'
+        );
+      }
+    }
+
     // Check linked collection records exist and are all VERIFIED
+    const effectiveItemsBatchId = batch.replaces_batch_id || recyclingBatchId;
     const itemsResult = await client.query(
       `SELECT rbi.collection_record_id, cr.actual_weight_kg, cr.verification_status, cr.pickup_request_id
        FROM recycling_batch_items rbi
        INNER JOIN collection_records cr ON cr.id = rbi.collection_record_id
        WHERE rbi.recycling_batch_id = $1
        FOR UPDATE OF cr`,
-      [recyclingBatchId]
+      [effectiveItemsBatchId]
     );
 
     if (itemsResult.rows.length === 0) {

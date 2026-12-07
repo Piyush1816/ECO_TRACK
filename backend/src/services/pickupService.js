@@ -4,6 +4,8 @@ import {
   withTransaction,
   ensurePickupDeviceItemsSchema,
   ensureLogisticsDispatchSchema,
+  ensurePickupIdempotencySchema,
+  ensureLiveLogisticsSchema,
 } from '../config/db.js';
 import {
   DISPATCH_ASSIGNMENT_SOURCES,
@@ -14,9 +16,11 @@ import {
 } from '../utils/constants.js';
 import { escapeLikePattern } from '../utils/validators.js';
 import { extractStoredDeviceItems } from '../utils/deviceItems.js';
+import { calculateHaversineDistanceKm } from '../utils/geo.js';
 import {
   autoAssignPickupInTransaction,
   fetchPickupLogisticsEvents,
+  getDispatchSettings,
   processExpiredAssignments,
   recordLogisticsEvent,
 } from './dispatchService.js';
@@ -44,6 +48,13 @@ const NON_CANCELLABLE_COMPLETED_STATUSES = new Set([
   PICKUP_STATUSES.RECYCLED,
 ]);
 
+const ACTIVE_CITIZEN_LOCATION_VISIBILITY_STATUSES = new Set([
+  PICKUP_STATUSES.ACCEPTED,
+  PICKUP_STATUSES.PICKUP_IN_PROGRESS,
+  PICKUP_STATUSES.COLLECTED,
+  PICKUP_STATUSES.DELIVERY_IN_PROGRESS,
+]);
+
 function createHttpError(statusCode, message, details = null) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -64,10 +75,197 @@ export function generatePickupRequestCode(referenceDate = new Date()) {
 }
 
 /**
- * Formats a joined PostgreSQL pickup_requests row into a safe API response object.
- * Never exposes password hashes, partner private coordinates, or internal admin secrets.
+ * Computes authorized partner live location telemetry for citizen & tracking consumers.
+ * Strictly enforces:
+ * 1. Partner location is ONLY exposed during active assigned journey statuses
+ *    (ACCEPTED, PICKUP_IN_PROGRESS, COLLECTED, DELIVERY_IN_PROGRESS).
+ * 2. Partner must have explicit location_sharing_enabled = true.
+ * 3. Stale locations (> staleThresholdMinutes) are never reported as live.
+ * 4. Haversine distance & estimated arrival window are computed ONLY when valid
+ *    non-stale partner coordinates and destination coordinates exist.
  */
-export function formatPickupRequest(row) {
+export function buildAuthorizedPartnerLiveLocation(
+  row,
+  { referenceTime = new Date(), staleThresholdMinutes = 15 } = {}
+) {
+  if (!row.assigned_partner_id) {
+    return {
+      authorized: false,
+      trackingState: 'UNASSIGNED',
+      locationSharingEnabled: false,
+      isStale: false,
+      ageMinutes: null,
+      staleThresholdMinutes,
+      lastUpdatedAt: null,
+      coordinates: null,
+      routeEstimate: null,
+      statusMessage: 'No collection partner is assigned yet.',
+    };
+  }
+
+  const effectiveStatus =
+    row.status === PICKUP_STATUSES.ASSIGNED && row.partner_accepted_at
+      ? PICKUP_STATUSES.ACCEPTED
+      : row.status;
+
+  const isInActiveTransitWindow =
+    ACTIVE_CITIZEN_LOCATION_VISIBILITY_STATUSES.has(effectiveStatus);
+  const sharingEnabled = Boolean(row.assigned_partner_location_sharing_enabled);
+  const lastUpdatedAt = row.assigned_partner_last_location_updated_at ?? null;
+
+  if (!isInActiveTransitWindow) {
+    return {
+      authorized: false,
+      trackingState: 'OUTSIDE_ACTIVE_TRANSIT',
+      locationSharingEnabled: sharingEnabled,
+      isStale: false,
+      ageMinutes: null,
+      staleThresholdMinutes,
+      lastUpdatedAt: null,
+      coordinates: null,
+      routeEstimate: null,
+      statusMessage:
+        effectiveStatus === PICKUP_STATUSES.ASSIGNED
+          ? 'Partner location becomes visible once the partner accepts the pickup assignment and enables location sharing.'
+          : 'Active transit journey has concluded; live partner GPS sharing is closed.',
+    };
+  }
+
+  if (!sharingEnabled) {
+    return {
+      authorized: false,
+      trackingState: 'SHARING_DISABLED',
+      locationSharingEnabled: false,
+      isStale: false,
+      ageMinutes: null,
+      staleThresholdMinutes,
+      lastUpdatedAt,
+      coordinates: null,
+      routeEstimate: null,
+      statusMessage:
+        'Assigned partner has not enabled live browser GPS sharing. Journey progress is tracked via verified milestone updates.',
+    };
+  }
+
+  const partnerLat =
+    row.assigned_partner_latitude !== null && row.assigned_partner_latitude !== undefined
+      ? Number(row.assigned_partner_latitude)
+      : null;
+  const partnerLng =
+    row.assigned_partner_longitude !== null && row.assigned_partner_longitude !== undefined
+      ? Number(row.assigned_partner_longitude)
+      : null;
+
+  if (partnerLat === null || partnerLng === null || !Number.isFinite(partnerLat) || !Number.isFinite(partnerLng)) {
+    return {
+      authorized: false,
+      trackingState: 'NO_GPS_RECORDED',
+      locationSharingEnabled: true,
+      isStale: false,
+      ageMinutes: null,
+      staleThresholdMinutes,
+      lastUpdatedAt,
+      coordinates: null,
+      routeEstimate: null,
+      statusMessage:
+        'Location sharing is enabled, awaiting first GPS coordinate ping from partner browser.',
+    };
+  }
+
+  const nowMs =
+    referenceTime instanceof Date ? referenceTime.getTime() : new Date(referenceTime).getTime();
+  const updatedMs = lastUpdatedAt ? new Date(lastUpdatedAt).getTime() : NaN;
+  const ageMinutes = Number.isFinite(updatedMs)
+    ? Math.max(0, Number(((nowMs - updatedMs) / 60000).toFixed(1)))
+    : null;
+  const isStale =
+    ageMinutes === null || ageMinutes > Number(staleThresholdMinutes || 15);
+
+  const isDeliveryLeg =
+    effectiveStatus === PICKUP_STATUSES.COLLECTED ||
+    effectiveStatus === PICKUP_STATUSES.DELIVERY_IN_PROGRESS;
+
+  const destLat = isDeliveryLeg
+    ? row.assigned_recycler_latitude !== null && row.assigned_recycler_latitude !== undefined
+      ? Number(row.assigned_recycler_latitude)
+      : null
+    : row.pickup_latitude !== null && row.pickup_latitude !== undefined
+      ? Number(row.pickup_latitude)
+      : null;
+  const destLng = isDeliveryLeg
+    ? row.assigned_recycler_longitude !== null && row.assigned_recycler_longitude !== undefined
+      ? Number(row.assigned_recycler_longitude)
+      : null
+    : row.pickup_longitude !== null && row.pickup_longitude !== undefined
+      ? Number(row.pickup_longitude)
+      : null;
+
+  let routeEstimate = null;
+  if (
+    destLat !== null &&
+    destLng !== null &&
+    Number.isFinite(destLat) &&
+    Number.isFinite(destLng)
+  ) {
+    const distanceRemainingKm = calculateHaversineDistanceKm(
+      partnerLat,
+      partnerLng,
+      destLat,
+      destLng
+    );
+    if (distanceRemainingKm !== null) {
+      // Conservative urban e-waste collection van speed range: 18 - 28 km/h + 3 min buffer
+      const minMinutes = Math.max(2, Math.round((distanceRemainingKm / 28) * 60) + 2);
+      const maxMinutes = Math.max(minMinutes + 3, Math.round((distanceRemainingKm / 18) * 60) + 5);
+      routeEstimate = {
+        leg: isDeliveryLeg ? 'TO_RECYCLING_CENTRE' : 'TO_CITIZEN_PICKUP',
+        destinationLabel: isDeliveryLeg
+          ? row.assigned_recycler_facility_name ||
+            row.assigned_recycler_name ||
+            'Designated Recycling Centre'
+          : row.pickup_address || 'Citizen Pickup Address',
+        destinationLatitude: destLat,
+        destinationLongitude: destLng,
+        distanceRemainingKm,
+        // Never claim a live ETA if the partner's location is stale
+        estimatedArrivalMinutesRange: isStale ? null : { min: minMinutes, max: maxMinutes },
+        isEstimated: true,
+        calculationBasis: 'Haversine straight-line distance at 18–28 km/h urban transit speed',
+      };
+    }
+  }
+
+  return {
+    authorized: true,
+    trackingState: isStale ? 'STALE_GPS' : 'LIVE_GPS',
+    locationSharingEnabled: true,
+    isStale,
+    ageMinutes,
+    staleThresholdMinutes,
+    lastUpdatedAt,
+    coordinates: {
+      latitude: partnerLat,
+      longitude: partnerLng,
+      accuracyM:
+        row.assigned_partner_location_accuracy_m !== null &&
+        row.assigned_partner_location_accuracy_m !== undefined
+          ? Number(row.assigned_partner_location_accuracy_m)
+          : null,
+    },
+    routeEstimate,
+    statusMessage: isStale
+      ? `Last known partner GPS was recorded ${ageMinutes !== null ? `${ageMinutes} min ago` : 'earlier'} (stale threshold: ${staleThresholdMinutes} min). Browser geolocation may pause when the partner's browser tab is closed or backgrounded.`
+      : `Live partner GPS updated ${ageMinutes !== null ? `${ageMinutes} min ago` : 'recently'}.`,
+  };
+}
+
+/**
+ * Formats a joined PostgreSQL pickup_requests row into a safe API response object.
+ * Never exposes password hashes, unauthorized partner coordinates, or internal admin secrets.
+ */
+export function formatPickupRequest(row, options = {}) {
+  const partnerLiveLocation = buildAuthorizedPartnerLiveLocation(row, options);
+
   return {
     id: row.id,
     requestCode: row.request_code,
@@ -81,21 +279,28 @@ export function formatPickupRequest(row) {
     deviceItems: extractStoredDeviceItems(row.device_items),
     estimatedWeightKg: Number(row.estimated_weight_kg),
     pickupAddress: row.pickup_address,
-    pickupLatitude: row.pickup_latitude !== null && row.pickup_latitude !== undefined
-      ? Number(row.pickup_latitude)
-      : null,
-    pickupLongitude: row.pickup_longitude !== null && row.pickup_longitude !== undefined
-      ? Number(row.pickup_longitude)
-      : null,
+    pickupLatitude:
+      row.pickup_latitude !== null && row.pickup_latitude !== undefined
+        ? Number(row.pickup_latitude)
+        : null,
+    pickupLongitude:
+      row.pickup_longitude !== null && row.pickup_longitude !== undefined
+        ? Number(row.pickup_longitude)
+        : null,
     serviceArea: row.service_area ?? null,
     preferredPickupDate: row.preferred_pickup_date,
     status: row.status,
     notes: row.notes ?? null,
     partnerAcceptedAt: row.partner_accepted_at ?? null,
     pickupStartedAt: row.pickup_started_at ?? null,
+    arrivedAtPickupAt: row.arrived_at_pickup_at ?? null,
+    collectionStartedAt: row.collection_started_at ?? null,
     deliveryStartedAt: row.delivery_started_at ?? null,
+    arrivedAtRecyclerAt: row.arrived_at_recycler_at ?? null,
     deliveredAt: row.delivered_at ?? null,
     recyclerVerifiedAt: row.recycler_verified_at ?? null,
+    exceptionResolvedAt: row.exception_resolved_at ?? null,
+    exceptionResolutionNotes: row.exception_resolution_notes ?? null,
     acceptanceExpiresAt: row.acceptance_expires_at ?? null,
     assignmentDistanceKm:
       row.assignment_distance_km !== null && row.assignment_distance_km !== undefined
@@ -105,14 +310,28 @@ export function formatPickupRequest(row) {
       ? {
           id: row.assigned_partner_id,
           fullName: row.assigned_partner_name ?? null,
+          availabilityStatus: row.assigned_partner_availability_status ?? null,
+          locationSharingEnabled: Boolean(row.assigned_partner_location_sharing_enabled),
+          lastLocationUpdatedAt: row.assigned_partner_last_location_updated_at ?? null,
         }
       : null,
+    partnerLiveLocation,
     assignedRecycler: row.assigned_recycler_id
       ? {
           id: row.assigned_recycler_id,
           fullName: row.assigned_recycler_name ?? null,
           facilityName: row.assigned_recycler_facility_name || row.assigned_recycler_name || null,
           facilityAddress: row.assigned_recycler_facility_address ?? null,
+          serviceArea: row.assigned_recycler_service_area ?? null,
+          latitude:
+            row.assigned_recycler_latitude !== null && row.assigned_recycler_latitude !== undefined
+              ? Number(row.assigned_recycler_latitude)
+              : null,
+          longitude:
+            row.assigned_recycler_longitude !== null &&
+            row.assigned_recycler_longitude !== undefined
+              ? Number(row.assigned_recycler_longitude)
+              : null,
         }
       : null,
     collectionRecord: row.collection_record_id
@@ -149,7 +368,182 @@ export function formatPickupRequest(row) {
   };
 }
 
-const HYDRATED_PICKUP_SELECT = `
+/**
+ * Builds the 11-step canonical journey milestone summary from real pickup timestamps and append-only events.
+ */
+export function buildCanonicalJourneyMilestones(pickup, events = []) {
+  const eventMap = {};
+  for (const evt of events) {
+    if (evt?.eventType) {
+      if (evt.eventType === LOGISTICS_EVENT_TYPES.ADMIN_MANUAL_ASSIGNED) {
+        eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ASSIGNED] = evt;
+      } else {
+        eventMap[evt.eventType] = evt;
+      }
+    }
+  }
+
+  const statusOrder = {
+    PENDING: 1,
+    UNASSIGNED: 1,
+    REASSIGNMENT_REQUIRED: 1,
+    ASSIGNED: 2,
+    ACCEPTED: 3,
+    PICKUP_IN_PROGRESS: 4,
+    COLLECTED: 7,
+    DELIVERY_IN_PROGRESS: 8,
+    AWAITING_RECYCLER_VERIFICATION: 10,
+    DELIVERED: 11,
+    RECYCLED: 11,
+    CANCELLED: 0,
+  };
+
+  let activeRank = statusOrder[pickup.status] ?? 1;
+  if (pickup.status === PICKUP_STATUSES.PICKUP_IN_PROGRESS) {
+    if (pickup.collectionStartedAt || eventMap[LOGISTICS_EVENT_TYPES.COLLECTION_STARTED]) {
+      activeRank = 6;
+    } else if (
+      pickup.arrivedAtPickupAt ||
+      eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ARRIVED_AT_PICKUP]
+    ) {
+      activeRank = 5;
+    }
+  } else if (pickup.status === PICKUP_STATUSES.DELIVERY_IN_PROGRESS) {
+    if (
+      pickup.arrivedAtRecyclerAt ||
+      eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ARRIVED_AT_RECYCLER]
+    ) {
+      activeRank = 9;
+    }
+  }
+
+  const steps = [
+    {
+      stepNumber: 1,
+      key: 'REQUEST_CREATED',
+      label: 'Request Created',
+      timestamp:
+        eventMap[LOGISTICS_EVENT_TYPES.REQUEST_SUBMITTED]?.createdAt || pickup.createdAt || null,
+      confirmationSource: 'SYSTEM_RECORD',
+    },
+    {
+      stepNumber: 2,
+      key: 'PARTNER_ASSIGNED',
+      label: 'Partner Assigned',
+      timestamp:
+        eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ASSIGNED]?.createdAt ||
+        (pickup.assignedPartner ? pickup.createdAt : null),
+      confirmationSource: 'AUTOMATIC_OR_ADMIN_DISPATCH',
+    },
+    {
+      stepNumber: 3,
+      key: 'PARTNER_ACCEPTED',
+      label: 'Partner Accepted',
+      timestamp:
+        pickup.partnerAcceptedAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ACCEPTED]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 4,
+      key: 'PARTNER_EN_ROUTE_TO_PICKUP',
+      label: 'Partner En Route to Pickup',
+      timestamp:
+        pickup.pickupStartedAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.PICKUP_STARTED]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 5,
+      key: 'PARTNER_ARRIVED_AT_PICKUP',
+      label: 'Partner Arrived at Pickup',
+      timestamp:
+        pickup.arrivedAtPickupAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ARRIVED_AT_PICKUP]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 6,
+      key: 'COLLECTION_IN_PROGRESS',
+      label: 'Collection In Progress',
+      timestamp:
+        pickup.collectionStartedAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.COLLECTION_STARTED]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 7,
+      key: 'EWASTE_COLLECTED',
+      label: 'E-Waste Collected',
+      timestamp:
+        pickup.collectionRecord?.collectionDate ||
+        eventMap[LOGISTICS_EVENT_TYPES.EWASTE_COLLECTED]?.createdAt ||
+        null,
+      confirmationSource: 'PARTNER_WEIGHT_AND_DEVICE_VERIFICATION',
+    },
+    {
+      stepNumber: 8,
+      key: 'EN_ROUTE_TO_RECYCLING_CENTRE',
+      label: 'En Route to Recycling Centre',
+      timestamp:
+        pickup.deliveryStartedAt ||
+        pickup.deliveryRecord?.startedAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.DELIVERY_STARTED]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 9,
+      key: 'ARRIVED_AT_RECYCLING_CENTRE',
+      label: 'Arrived at Recycling Centre',
+      timestamp:
+        pickup.arrivedAtRecyclerAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.PARTNER_ARRIVED_AT_RECYCLER]?.createdAt ||
+        null,
+      confirmationSource: 'MANUAL_PARTNER_CONFIRMATION',
+    },
+    {
+      stepNumber: 10,
+      key: 'DELIVERED_TO_RECYCLING_CENTRE',
+      label: 'Delivered to Recycling Centre',
+      timestamp:
+        pickup.deliveredAt ||
+        pickup.deliveryRecord?.deliveredAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.DELIVERY_SUBMITTED]?.createdAt ||
+        null,
+      confirmationSource: 'PARTNER_HANDOVER_SUBMISSION',
+    },
+    {
+      stepNumber: 11,
+      key: 'RECYCLER_VERIFIED_HANDOVER',
+      label: 'Recycler Verified Handover',
+      timestamp:
+        pickup.recyclerVerifiedAt ||
+        pickup.deliveryRecord?.verifiedAt ||
+        eventMap[LOGISTICS_EVENT_TYPES.RECYCLER_DELIVERY_VERIFIED]?.createdAt ||
+        null,
+      confirmationSource: 'RECYCLER_RECEIPT_VERIFICATION',
+    },
+  ];
+
+  const isCancelled = pickup.status === PICKUP_STATUSES.CANCELLED;
+
+  return steps.map((s) => {
+    const completed = !isCancelled && (s.stepNumber <= activeRank || Boolean(s.timestamp));
+    const current = !isCancelled && s.stepNumber === activeRank;
+    return {
+      ...s,
+      completed,
+      current,
+    };
+  });
+}
+
+export const HYDRATED_PICKUP_SELECT = `
   SELECT
     pr.id,
     pr.request_code,
@@ -159,10 +553,19 @@ const HYDRATED_PICKUP_SELECT = `
     ec.name AS category_name,
     pr.assigned_partner_id,
     partner.full_name AS assigned_partner_name,
+    partner.availability_status AS assigned_partner_availability_status,
+    partner.location_sharing_enabled AS assigned_partner_location_sharing_enabled,
+    partner.latitude AS assigned_partner_latitude,
+    partner.longitude AS assigned_partner_longitude,
+    partner.location_accuracy_m AS assigned_partner_location_accuracy_m,
+    partner.last_location_updated_at AS assigned_partner_last_location_updated_at,
     pr.assigned_recycler_id,
     recycler.full_name AS assigned_recycler_name,
     recycler.facility_name AS assigned_recycler_facility_name,
     recycler.facility_address AS assigned_recycler_facility_address,
+    recycler.service_area AS assigned_recycler_service_area,
+    recycler.latitude AS assigned_recycler_latitude,
+    recycler.longitude AS assigned_recycler_longitude,
     pr.items_summary,
     pr.device_items,
     pr.estimated_weight_kg,
@@ -175,9 +578,14 @@ const HYDRATED_PICKUP_SELECT = `
     pr.notes,
     pr.partner_accepted_at,
     pr.pickup_started_at,
+    pr.arrived_at_pickup_at,
+    pr.collection_started_at,
     pr.delivery_started_at,
+    pr.arrived_at_recycler_at,
     pr.delivered_at,
     pr.recycler_verified_at,
+    pr.exception_resolved_at,
+    pr.exception_resolution_notes,
     pr.acceptance_expires_at,
     pr.assignment_distance_km,
     pr.created_at,
@@ -277,11 +685,67 @@ export async function createPickupRequest({
   pickupLongitude = null,
   serviceArea = null,
   notes = null,
+  idempotencyKey = null,
 }) {
   await ensurePickupDeviceItemsSchema();
   await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+
+  const normalizedIdempotencyKey =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim().length > 0
+      ? idempotencyKey.trim().slice(0, 128)
+      : null;
+
+  let idempotencyColumnReady = false;
+  if (normalizedIdempotencyKey) {
+    const schemaResult = await ensurePickupIdempotencySchema();
+    idempotencyColumnReady = Boolean(schemaResult?.applied);
+  }
 
   return withTransaction(async (client) => {
+    if (normalizedIdempotencyKey && idempotencyColumnReady) {
+      const existingRes = await client.query(
+        `SELECT id
+         FROM pickup_requests
+         WHERE citizen_id = $1 AND idempotency_key = $2
+         LIMIT 1`,
+        [citizenId, normalizedIdempotencyKey]
+      );
+      if (existingRes.rows.length > 0) {
+        const existingRow = await fetchHydratedPickupById(
+          client,
+          existingRes.rows[0].id,
+          citizenId
+        );
+        if (existingRow) {
+          const existingPickup = formatPickupRequest(existingRow);
+          return {
+            pickup: existingPickup,
+            dispatch: existingPickup.assignedPartner
+              ? {
+                  assigned: true,
+                  status: existingPickup.status,
+                  partner: {
+                    id: existingPickup.assignedPartner.id,
+                    fullName: existingPickup.assignedPartner.fullName,
+                    distanceKm: existingPickup.assignmentDistanceKm,
+                    matchMode:
+                      existingPickup.assignmentDistanceKm !== null
+                        ? 'HAVERSINE_DISTANCE'
+                        : 'SERVICE_AREA',
+                  },
+                }
+              : {
+                  assigned: false,
+                  status: existingPickup.status,
+                  reason: 'NO_ELIGIBLE_PARTNER',
+                },
+            idempotentReplay: true,
+          };
+        }
+      }
+    }
+
     const category = await resolveActiveCategory(client, { categoryId, categoryCode });
 
     const maxAttempts = 3;
@@ -293,48 +757,124 @@ export async function createPickupRequest({
 
       await client.query(`SAVEPOINT ${savepointName}`);
       try {
-        const insertResult = await client.query(
-          `INSERT INTO pickup_requests (
-             request_code,
-             citizen_id,
-             category_id,
-             assigned_partner_id,
-             items_summary,
-             device_items,
-             estimated_weight_kg,
-             pickup_address,
-             pickup_latitude,
-             pickup_longitude,
-             service_area,
-             preferred_pickup_date,
-             status,
-             notes
-           )
-           VALUES ($1, $2, $3, NULL, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::date, $12, $13)
-           RETURNING id`,
-          [
-            requestCode,
-            citizenId,
-            category.id,
-            itemsSummary.trim(),
-            deviceItems ? JSON.stringify(deviceItems) : null,
-            estimatedWeightKg,
-            pickupAddress.trim(),
-            pickupLatitude,
-            pickupLongitude,
-            serviceArea,
-            preferredPickupDate.trim(),
-            PICKUP_STATUSES.PENDING,
-            notes !== null && notes !== undefined && notes.trim() !== ''
-              ? notes.trim()
-              : null,
-          ]
-        );
+        const insertSql =
+          normalizedIdempotencyKey && idempotencyColumnReady
+            ? `INSERT INTO pickup_requests (
+                 request_code,
+                 citizen_id,
+                 category_id,
+                 assigned_partner_id,
+                 items_summary,
+                 device_items,
+                 estimated_weight_kg,
+                 pickup_address,
+                 pickup_latitude,
+                 pickup_longitude,
+                 service_area,
+                 preferred_pickup_date,
+                 status,
+                 notes,
+                 idempotency_key
+               )
+               VALUES ($1, $2, $3, NULL, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::date, $12, $13, $14)
+               RETURNING id`
+            : `INSERT INTO pickup_requests (
+                 request_code,
+                 citizen_id,
+                 category_id,
+                 assigned_partner_id,
+                 items_summary,
+                 device_items,
+                 estimated_weight_kg,
+                 pickup_address,
+                 pickup_latitude,
+                 pickup_longitude,
+                 service_area,
+                 preferred_pickup_date,
+                 status,
+                 notes
+               )
+               VALUES ($1, $2, $3, NULL, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::date, $12, $13)
+               RETURNING id`;
+
+        const insertParams = [
+          requestCode,
+          citizenId,
+          category.id,
+          itemsSummary.trim(),
+          deviceItems ? JSON.stringify(deviceItems) : null,
+          estimatedWeightKg,
+          pickupAddress.trim(),
+          pickupLatitude,
+          pickupLongitude,
+          serviceArea,
+          preferredPickupDate.trim(),
+          PICKUP_STATUSES.PENDING,
+          notes !== null && notes !== undefined && notes.trim() !== ''
+            ? notes.trim()
+            : null,
+        ];
+        if (normalizedIdempotencyKey && idempotencyColumnReady) {
+          insertParams.push(normalizedIdempotencyKey);
+        }
+
+        const insertResult = await client.query(insertSql, insertParams);
         await client.query(`RELEASE SAVEPOINT ${savepointName}`);
         createdId = insertResult.rows[0].id;
         break;
       } catch (error) {
         await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+
+        const isIdempotencyCollision =
+          normalizedIdempotencyKey &&
+          idempotencyColumnReady &&
+          error.code === '23505' &&
+          typeof error.constraint === 'string' &&
+          error.constraint.includes('idempotency');
+
+        if (isIdempotencyCollision) {
+          const existingRes = await client.query(
+            `SELECT id
+             FROM pickup_requests
+             WHERE citizen_id = $1 AND idempotency_key = $2
+             LIMIT 1`,
+            [citizenId, normalizedIdempotencyKey]
+          );
+          if (existingRes.rows.length > 0) {
+            const existingRow = await fetchHydratedPickupById(
+              client,
+              existingRes.rows[0].id,
+              citizenId
+            );
+            if (existingRow) {
+              const existingPickup = formatPickupRequest(existingRow);
+              return {
+                pickup: existingPickup,
+                dispatch: existingPickup.assignedPartner
+                  ? {
+                      assigned: true,
+                      status: existingPickup.status,
+                      partner: {
+                        id: existingPickup.assignedPartner.id,
+                        fullName: existingPickup.assignedPartner.fullName,
+                        distanceKm: existingPickup.assignmentDistanceKm,
+                        matchMode:
+                          existingPickup.assignmentDistanceKm !== null
+                            ? 'HAVERSINE_DISTANCE'
+                            : 'SERVICE_AREA',
+                      },
+                    }
+                  : {
+                      assigned: false,
+                      status: existingPickup.status,
+                      reason: 'NO_ELIGIBLE_PARTNER',
+                    },
+                idempotentReplay: true,
+              };
+            }
+          }
+        }
+
         const isRequestCodeCollision =
           error.code === '23505' &&
           typeof error.constraint === 'string' &&
@@ -374,6 +914,7 @@ export async function createPickupRequest({
     return {
       pickup: formatPickupRequest(hydratedRow),
       dispatch,
+      idempotentReplay: false,
     };
   });
 }
@@ -390,6 +931,7 @@ export async function getCitizenPickupRequests({
   categoryCode = null,
   search = null,
 }) {
+  await ensureLiveLogisticsSchema();
   // Opportunistically process any expired dispatch acceptance windows
   await processExpiredAssignments().catch(() => {});
 
@@ -447,7 +989,7 @@ export async function getCitizenPickupRequests({
   );
 
   return {
-    items: listResult.rows.map(formatPickupRequest),
+    items: listResult.rows.map((r) => formatPickupRequest(r)),
     pagination: {
       page,
       limit,
@@ -463,6 +1005,7 @@ export async function getCitizenPickupRequests({
  * Returns a single pickup request owned by the authenticated citizen.
  */
 export async function getCitizenPickupRequestById({ citizenId, pickupId }) {
+  await ensureLiveLogisticsSchema();
   const row = await fetchHydratedPickupById(null, pickupId, citizenId);
   if (!row) {
     throw createHttpError(404, 'Pickup request not found.');
@@ -472,12 +1015,17 @@ export async function getCitizenPickupRequestById({ citizenId, pickupId }) {
 
 /**
  * Returns the citizen's pickup request along with its sanitized chronological
- * logistics timeline events. Verifies strict citizen ownership.
+ * logistics timeline events and 11-step canonical journey summary.
+ * Verifies strict citizen ownership.
  */
 export async function getCitizenPickupTimeline({ citizenId, pickupId }) {
+  await ensureLiveLogisticsSchema();
   await processExpiredAssignments().catch(() => {});
 
-  const row = await fetchHydratedPickupById(null, pickupId, citizenId);
+  const [row, settings] = await Promise.all([
+    fetchHydratedPickupById(null, pickupId, citizenId),
+    getDispatchSettings(),
+  ]);
   if (!row) {
     throw createHttpError(404, 'Pickup request not found.');
   }
@@ -486,9 +1034,20 @@ export async function getCitizenPickupTimeline({ citizenId, pickupId }) {
     includeInternalMetadata: false,
   });
 
+  const pickup = formatPickupRequest(row, {
+    staleThresholdMinutes: settings.staleLocationThresholdMinutes || 15,
+  });
+  const milestones = buildCanonicalJourneyMilestones(pickup, events);
+
   return {
-    pickup: formatPickupRequest(row),
+    pickup,
     events,
+    journeySummary: {
+      milestones,
+      partnerLiveLocation: pickup.partnerLiveLocation,
+      completedStepsCount: milestones.filter((m) => m.completed).length,
+      totalStepsCount: milestones.length,
+    },
   };
 }
 
@@ -606,6 +1165,22 @@ export async function updateCitizenPickupRequest({ citizenId, pickupId, updates 
          AND citizen_id = $${citizenParamIdx}`,
       params
     );
+
+    const dispatchLocationUpdated =
+      updates.serviceArea !== undefined ||
+      updates.pickupLatitude !== undefined ||
+      updates.pickupLongitude !== undefined;
+
+    if (dispatchLocationUpdated) {
+      await autoAssignPickupInTransaction(client, {
+        pickupId,
+        source: DISPATCH_ASSIGNMENT_SOURCES.AUTO_RETRY,
+        actorId: citizenId,
+        actorRole: ROLES.CITIZEN,
+        fallbackStatus: existing.status,
+        recordFailureEvent: false,
+      });
+    }
 
     const updatedRow = await fetchHydratedPickupById(client, pickupId, citizenId);
     return formatPickupRequest(updatedRow);

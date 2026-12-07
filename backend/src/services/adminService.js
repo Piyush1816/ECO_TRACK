@@ -1,7 +1,11 @@
-import { query, withTransaction } from '../config/db.js';
+import { query, withTransaction, ensureBatchRecoverySchema } from '../config/db.js';
 import { createAdminService } from './adminServiceCore.js';
 
-const adminService = createAdminService({ query, withTransaction });
+const adminService = createAdminService({
+  query,
+  withTransaction,
+  ensureBatchRecoverySchema,
+});
 
 export const {
   listAdminPickups,

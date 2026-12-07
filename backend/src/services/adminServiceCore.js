@@ -52,6 +52,19 @@ export function formatAdminPickup(row, assignmentHistory = null) {
     deviceItems: extractStoredDeviceItems(row.device_items),
     estimatedWeightKg: Number(row.estimated_weight_kg),
     pickupAddress: row.pickup_address,
+    pickupLatitude:
+      row.pickup_latitude !== null && row.pickup_latitude !== undefined
+        ? Number(row.pickup_latitude)
+        : null,
+    pickupLongitude:
+      row.pickup_longitude !== null && row.pickup_longitude !== undefined
+        ? Number(row.pickup_longitude)
+        : null,
+    serviceArea: row.service_area ?? null,
+    assignmentDistanceKm:
+      row.assignment_distance_km !== null && row.assignment_distance_km !== undefined
+        ? Number(row.assignment_distance_km)
+        : null,
     preferredPickupDate: row.preferred_pickup_date,
     partnerAcceptedAt: row.partner_accepted_at ?? null,
     notes: row.notes ?? null,
@@ -158,10 +171,29 @@ export function formatAdminBatch(row, items = null) {
       ? {
           id: row.verified_by,
           fullName: row.verified_by_name ?? null,
+          email: row.verified_by_email ?? null,
         }
       : null,
     verifiedAt: row.verified_at ?? null,
     reviewReason: row.review_reason ?? null,
+    replacesBatchId: row.replaces_batch_id ?? null,
+    replacesBatchCode: row.replaces_batch_code ?? null,
+    recoveryAuthorizationId: row.recovery_authorization_id ?? null,
+    replacementBatch: row.replacement_batch_id
+      ? {
+          id: row.replacement_batch_id,
+          batchCode: row.replacement_batch_code ?? null,
+          status: row.replacement_batch_status ?? null,
+        }
+      : null,
+    recoveryAuthorization: row.active_recovery_authorization_id
+      ? {
+          id: row.active_recovery_authorization_id,
+          status: row.active_recovery_authorization_status ?? null,
+          authorizedAt: row.active_recovery_authorized_at ?? null,
+          recoveryReason: row.active_recovery_reason ?? null,
+        }
+      : null,
     itemCount: row.item_count !== undefined ? Number(row.item_count) : undefined,
     verifiedItemCount:
       row.verified_item_count !== undefined ? Number(row.verified_item_count) : undefined,
@@ -240,6 +272,10 @@ const ADMIN_PICKUP_SELECT = `
     pr.device_items,
     pr.estimated_weight_kg,
     pr.pickup_address,
+    pr.pickup_latitude,
+    pr.pickup_longitude,
+    pr.service_area,
+    pr.assignment_distance_km,
     TO_CHAR(pr.preferred_pickup_date, 'YYYY-MM-DD') AS preferred_pickup_date,
     pr.partner_accepted_at,
     pr.notes,
@@ -320,16 +356,32 @@ const ADMIN_BATCH_SELECT = `
     recycler.email AS recycler_email,
     rb.verified_by,
     verifier.full_name AS verified_by_name,
+    verifier.email AS verified_by_email,
     rb.verified_at,
     rb.review_reason,
+    rb.replaces_batch_id,
+    orig.batch_code AS replaces_batch_code,
+    rb.recovery_authorization_id,
+    repl.id AS replacement_batch_id,
+    repl.batch_code AS replacement_batch_code,
+    repl.status AS replacement_batch_status,
+    active_auth.id AS active_recovery_authorization_id,
+    active_auth.status AS active_recovery_authorization_status,
+    active_auth.authorized_at AS active_recovery_authorized_at,
+    active_auth.recovery_reason AS active_recovery_reason,
     rb.created_at,
     rb.updated_at,
-    (SELECT COUNT(*)::int FROM recycling_batch_items rbi WHERE rbi.recycling_batch_id = rb.id) AS item_count,
+    (
+      SELECT COUNT(*)::int
+      FROM recycling_batch_items rbi
+      WHERE rbi.recycling_batch_id = COALESCE(rb.replaces_batch_id, rb.id)
+    ) AS item_count,
     (
       SELECT COUNT(*)::int
       FROM recycling_batch_items rbi
       INNER JOIN collection_records cr ON cr.id = rbi.collection_record_id
-      WHERE rbi.recycling_batch_id = rb.id AND cr.verification_status = 'VERIFIED'
+      WHERE rbi.recycling_batch_id = COALESCE(rb.replaces_batch_id, rb.id)
+        AND cr.verification_status = 'VERIFIED'
     ) AS verified_item_count,
     EXISTS (
       SELECT 1 FROM epr_ledger el
@@ -338,13 +390,22 @@ const ADMIN_BATCH_SELECT = `
   FROM recycling_batches rb
   INNER JOIN users recycler ON recycler.id = rb.recycler_id
   LEFT JOIN users verifier ON verifier.id = rb.verified_by
+  LEFT JOIN recycling_batches orig ON orig.id = rb.replaces_batch_id
+  LEFT JOIN recycling_batches repl ON repl.replaces_batch_id = rb.id
+  LEFT JOIN recycling_batch_recovery_authorizations active_auth
+    ON active_auth.original_batch_id = rb.id
+    AND active_auth.status IN ('AUTHORIZED', 'USED')
 `;
 
 /**
  * Factory creating Stage 7 Admin service functions backed by the supplied
  * parameterized query() and withTransaction() database helpers.
  */
-export function createAdminService({ query, withTransaction }) {
+export function createAdminService({
+  query,
+  withTransaction,
+  ensureBatchRecoverySchema = async () => {},
+}) {
   async function fetchAssignmentHistory(client, pickupId) {
     const exec = client ? client.query.bind(client) : query;
     const result = await exec(
@@ -807,6 +868,7 @@ export function createAdminService({ query, withTransaction }) {
     status = null,
     recyclerId = null,
   }) {
+    await ensureBatchRecoverySchema();
     const conditions = [];
     const params = [];
 
@@ -858,15 +920,55 @@ export function createAdminService({ query, withTransaction }) {
   }
 
   async function getAdminRecyclingBatchById({ batchId }) {
+    await ensureBatchRecoverySchema();
     const result = await query(`${ADMIN_BATCH_SELECT} WHERE rb.id = $1`, [batchId]);
     if (result.rows.length === 0) {
       throw createHttpError(404, 'Recycling batch not found.');
     }
-    const items = await fetchAdminBatchItems(null, batchId);
-    return formatAdminBatch(result.rows[0], items);
+    const row = result.rows[0];
+    const items = await fetchAdminBatchItems(null, row.replaces_batch_id || batchId);
+    return formatAdminBatch(row, items);
   }
 
   async function reviewRecyclingBatch({ adminId, batchId, decision, reason }) {
+    await ensureBatchRecoverySchema();
+    if (typeof adminId !== 'string' || adminId.trim() === '') {
+      throw createHttpError(
+        403,
+        'An authenticated administrator account is required to review a recycling batch.'
+      );
+    }
+
+    if (
+      decision !== RECYCLING_BATCH_STATUSES.VERIFIED &&
+      decision !== RECYCLING_BATCH_STATUSES.REJECTED
+    ) {
+      throw createHttpError(
+        400,
+        'decision must explicitly be either VERIFIED or REJECTED.'
+      );
+    }
+
+    const normalizedReason =
+      typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : null;
+
+    if (
+      decision === RECYCLING_BATCH_STATUSES.REJECTED &&
+      (!normalizedReason || normalizedReason.length < 5)
+    ) {
+      throw createHttpError(
+        400,
+        'A mandatory review reason of at least 5 characters is required to reject a recycling batch.'
+      );
+    }
+
+    if (normalizedReason !== null && normalizedReason.length < 5) {
+      throw createHttpError(
+        400,
+        'Review reason must be at least 5 characters when provided.'
+      );
+    }
+
     return withTransaction(async (client) => {
       const batchResult = await client.query(
         `SELECT
@@ -916,7 +1018,7 @@ export function createAdminService({ query, withTransaction }) {
           );
         }
 
-        const linkedRecordsResult = await client.query(
+        let linkedRecordsResult = await client.query(
           `SELECT
              rbi.collection_record_id,
              rbi.allocated_weight_kg,
@@ -928,6 +1030,55 @@ export function createAdminService({ query, withTransaction }) {
            FOR UPDATE OF cr`,
           [batchId]
         );
+
+        // If this is an Admin-authorized replacement batch, inherit and lock the
+        // original rejected batch's collection records without duplicating allocations.
+        if (linkedRecordsResult.rows.length === 0) {
+          const replacementLinkRes = await client.query(
+            `SELECT replaces_batch_id, recovery_authorization_id
+             FROM recycling_batches
+             WHERE id = $1`,
+            [batchId]
+          );
+          const replacesBatchId = replacementLinkRes.rows[0]?.replaces_batch_id || null;
+          if (replacesBatchId) {
+            const origCheck = await client.query(
+              `SELECT id, status FROM recycling_batches WHERE id = $1 FOR UPDATE`,
+              [replacesBatchId]
+            );
+            if (
+              origCheck.rows.length === 0 ||
+              origCheck.rows[0].status !== RECYCLING_BATCH_STATUSES.REJECTED
+            ) {
+              throw createHttpError(
+                409,
+                'Replacement batch cannot be verified because its original batch is not in REJECTED status.'
+              );
+            }
+            const origEprCheck = await client.query(
+              `SELECT id FROM epr_ledger WHERE recycling_batch_id = $1`,
+              [replacesBatchId]
+            );
+            if (origEprCheck.rows.length > 0) {
+              throw createHttpError(
+                409,
+                'Replacement batch cannot be verified because its original batch already has EPR ledger entries.'
+              );
+            }
+            linkedRecordsResult = await client.query(
+              `SELECT
+                 rbi.collection_record_id,
+                 rbi.allocated_weight_kg,
+                 cr.actual_weight_kg,
+                 cr.verification_status
+               FROM recycling_batch_items rbi
+               INNER JOIN collection_records cr ON cr.id = rbi.collection_record_id
+               WHERE rbi.recycling_batch_id = $1
+               FOR UPDATE OF cr`,
+              [replacesBatchId]
+            );
+          }
+        }
 
         if (linkedRecordsResult.rows.length === 0) {
           throw createHttpError(
@@ -993,16 +1144,20 @@ export function createAdminService({ query, withTransaction }) {
              verified_at = NOW(),
              review_reason = $3
          WHERE id = $4`,
-        [decision, adminId, reason, batchId]
+        [decision, adminId, normalizedReason, batchId]
       );
 
       const hydratedResult = await client.query(
         `${ADMIN_BATCH_SELECT} WHERE rb.id = $1`,
         [batchId]
       );
-      const items = await fetchAdminBatchItems(client, batchId);
+      const hydratedRow = hydratedResult.rows[0];
+      const items = await fetchAdminBatchItems(
+        client,
+        hydratedRow?.replaces_batch_id || batchId
+      );
 
-      return formatAdminBatch(hydratedResult.rows[0], items);
+      return formatAdminBatch(hydratedRow, items);
     });
   }
 

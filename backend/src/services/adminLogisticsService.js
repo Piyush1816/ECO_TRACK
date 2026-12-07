@@ -1,4 +1,9 @@
-import { query, withTransaction, ensureLogisticsDispatchSchema } from '../config/db.js';
+import {
+  query,
+  withTransaction,
+  ensureLogisticsDispatchSchema,
+  ensureLiveLogisticsSchema,
+} from '../config/db.js';
 import {
   DISPATCH_ASSIGNMENT_SOURCES,
   DISPATCH_OFFER_STATUSES,
@@ -16,7 +21,17 @@ import {
   processExpiredAssignments,
   recordLogisticsEvent,
 } from './dispatchService.js';
-import { createNotification } from './notificationService.js';
+import {
+  HYDRATED_PICKUP_SELECT,
+  formatPickupRequest,
+  buildCanonicalJourneyMilestones,
+} from './pickupService.js';
+import { evaluateJourneyLogisticsDeterministically } from '../ai/agents/liveLogisticsAgent.js';
+import {
+  createNotification,
+  createNotificationIfNotExists,
+  notifyActiveAdmins,
+} from './notificationService.js';
 
 function createHttpError(statusCode, message) {
   const err = new Error(message);
@@ -25,62 +40,135 @@ function createHttpError(statusCode, message) {
 }
 
 /**
- * Returns database-derived Stage 9 operational logistics counters for the Admin Console.
+ * Returns database-derived Stage 9 & Live Logistics operational counters, active journey
+ * evaluations, and dispatch automation settings for the Admin Console.
  */
 export async function getAdminLogisticsOverview() {
   await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
   await processExpiredAssignments().catch(() => {});
 
-  const [pickupRes, deliveryRes, partnerRes, overdueRes] = await Promise.all([
-    query(
-      `SELECT
-         COUNT(*)::int AS total_requests,
-         COUNT(*) FILTER (WHERE status IN ('PENDING', 'UNASSIGNED'))::int AS unassigned_requests,
-         COUNT(*) FILTER (WHERE status = 'REASSIGNMENT_REQUIRED')::int AS reassignment_required,
-         COUNT(*) FILTER (WHERE status = 'ASSIGNED')::int AS assigned_pending_acceptance,
-         COUNT(*) FILTER (WHERE status = 'ACCEPTED')::int AS accepted_pickups,
-         COUNT(*) FILTER (WHERE status = 'PICKUP_IN_PROGRESS')::int AS pickups_in_progress,
-         COUNT(*) FILTER (WHERE status = 'COLLECTED')::int AS collected_pending_delivery,
-         COUNT(*) FILTER (WHERE status = 'DELIVERY_IN_PROGRESS')::int AS deliveries_in_progress,
-         COUNT(*) FILTER (WHERE status = 'AWAITING_RECYCLER_VERIFICATION')::int AS awaiting_recycler_verification,
-         COUNT(*) FILTER (WHERE status = 'DELIVERED')::int AS verified_deliveries,
-         COUNT(*) FILTER (WHERE status = 'RECYCLED')::int AS recycled_requests,
-         COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled_requests
-       FROM pickup_requests`
-    ),
-    query(
-      `SELECT
-         COUNT(*)::int AS total_deliveries,
-         COUNT(*) FILTER (WHERE delivery_status = 'IN_TRANSIT')::int AS in_transit,
-         COUNT(*) FILTER (WHERE delivery_status = 'AWAITING_VERIFICATION')::int AS awaiting_verification,
-         COUNT(*) FILTER (WHERE delivery_status = 'VERIFIED')::int AS verified,
-         COUNT(*) FILTER (WHERE delivery_status = 'REJECTED')::int AS rejected
-       FROM delivery_records`
-    ),
-    query(
-      `SELECT
-         COUNT(*)::int AS total_partners,
-         COUNT(*) FILTER (WHERE is_active = TRUE AND availability_status = 'AVAILABLE')::int AS available_partners,
-         COUNT(*) FILTER (WHERE is_active = TRUE AND availability_status = 'UNAVAILABLE')::int AS unavailable_partners,
-         COUNT(*) FILTER (WHERE is_active = FALSE)::int AS inactive_partners
-       FROM users
-       WHERE role = $1`,
-      [ROLES.COLLECTION_PARTNER]
-    ),
-    query(
-      `SELECT COUNT(*)::int AS overdue_assignments
-       FROM pickup_requests
-       WHERE status = 'ASSIGNED'
-         AND partner_accepted_at IS NULL
-         AND acceptance_expires_at IS NOT NULL
-         AND acceptance_expires_at <= NOW()`
-    ),
-  ]);
+  const dispatchSettings = await getDispatchSettings();
+  const staleThresholdMinutes = Number(
+    dispatchSettings.staleLocationThresholdMinutes || 15
+  );
+
+  const [pickupRes, deliveryRes, partnerRes, overdueRes, activePickupsRes] =
+    await Promise.all([
+      query(
+        `SELECT
+           COUNT(*)::int AS total_requests,
+           COUNT(*) FILTER (WHERE status IN ('PENDING', 'UNASSIGNED'))::int AS unassigned_requests,
+           COUNT(*) FILTER (WHERE status = 'REASSIGNMENT_REQUIRED')::int AS reassignment_required,
+           COUNT(*) FILTER (WHERE status = 'ASSIGNED' AND partner_accepted_at IS NULL)::int AS assigned_pending_acceptance,
+           COUNT(*) FILTER (WHERE status = 'ACCEPTED' OR (status = 'ASSIGNED' AND partner_accepted_at IS NOT NULL))::int AS accepted_pickups,
+           COUNT(*) FILTER (WHERE status = 'PICKUP_IN_PROGRESS')::int AS pickups_in_progress,
+           COUNT(*) FILTER (WHERE status = 'COLLECTED')::int AS collected_pending_delivery,
+           COUNT(*) FILTER (WHERE status = 'DELIVERY_IN_PROGRESS')::int AS deliveries_in_progress,
+           COUNT(*) FILTER (WHERE status = 'AWAITING_RECYCLER_VERIFICATION')::int AS awaiting_recycler_verification,
+           COUNT(*) FILTER (WHERE status = 'DELIVERED')::int AS verified_deliveries,
+           COUNT(*) FILTER (WHERE status = 'RECYCLED')::int AS recycled_requests,
+           COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled_requests
+         FROM pickup_requests`
+      ),
+      query(
+        `SELECT
+           COUNT(*)::int AS total_deliveries,
+           COUNT(*) FILTER (WHERE delivery_status = 'IN_TRANSIT')::int AS in_transit,
+           COUNT(*) FILTER (WHERE delivery_status = 'AWAITING_VERIFICATION')::int AS awaiting_verification,
+           COUNT(*) FILTER (WHERE delivery_status = 'VERIFIED')::int AS verified,
+           COUNT(*) FILTER (WHERE delivery_status = 'REJECTED')::int AS rejected
+         FROM delivery_records`
+      ),
+      query(
+        `SELECT
+           COUNT(*)::int AS total_partners,
+           COUNT(*) FILTER (WHERE is_active = TRUE AND availability_status = 'AVAILABLE')::int AS available_partners,
+           COUNT(*) FILTER (WHERE is_active = TRUE AND availability_status = 'UNAVAILABLE')::int AS unavailable_partners,
+           COUNT(*) FILTER (WHERE is_active = FALSE)::int AS inactive_partners,
+           COUNT(*) FILTER (WHERE is_active = TRUE AND location_sharing_enabled = TRUE)::int AS location_sharing_partners,
+           COUNT(*) FILTER (
+             WHERE is_active = TRUE
+               AND (
+                 latitude IS NULL
+                 OR longitude IS NULL
+                 OR last_location_updated_at IS NULL
+                 OR last_location_updated_at < NOW() - ($2::text || ' minutes')::interval
+               )
+           )::int AS stale_location_partners
+         FROM users
+         WHERE role = $1`,
+        [ROLES.COLLECTION_PARTNER, String(staleThresholdMinutes)]
+      ),
+      query(
+        `SELECT COUNT(*)::int AS overdue_assignments
+         FROM pickup_requests
+         WHERE status = 'ASSIGNED'
+           AND partner_accepted_at IS NULL
+           AND acceptance_expires_at IS NOT NULL
+           AND acceptance_expires_at <= NOW()`
+      ),
+      query(
+        `${HYDRATED_PICKUP_SELECT}
+         WHERE pr.status NOT IN ('RECYCLED', 'CANCELLED')
+         ORDER BY pr.updated_at DESC
+         LIMIT 30`
+      ),
+    ]);
 
   const p = pickupRes.rows[0] || {};
   const d = deliveryRes.rows[0] || {};
   const u = partnerRes.rows[0] || {};
   const o = overdueRes.rows[0] || {};
+
+  const now = new Date();
+  const activeJourneys = activePickupsRes.rows.map((row) => {
+    const formatted = formatPickupRequest(row, {
+      referenceTime: now,
+      staleThresholdMinutes,
+    });
+    const milestones = buildCanonicalJourneyMilestones(formatted, []);
+    const evaluation = evaluateJourneyLogisticsDeterministically({
+      pickup: formatted,
+      events: [],
+      locationLogs: [],
+      milestones,
+      dispatchSettings,
+      referenceTime: now,
+    });
+
+    return {
+      id: formatted.id,
+      requestCode: formatted.requestCode,
+      status: formatted.status,
+      pickupAddress: formatted.pickupAddress,
+      serviceArea: formatted.serviceArea,
+      citizen: formatted.citizen,
+      assignedPartner: formatted.assignedPartner,
+      assignedRecycler: formatted.assignedRecycler,
+      partnerLiveLocation: formatted.partnerLiveLocation,
+      arrivedAtPickupAt: formatted.arrivedAtPickupAt,
+      collectionStartedAt: formatted.collectionStartedAt,
+      arrivedAtRecyclerAt: formatted.arrivedAtRecyclerAt,
+      exceptionResolvedAt: formatted.exceptionResolvedAt,
+      exceptionResolutionNotes: formatted.exceptionResolutionNotes,
+      riskLevel: evaluation.riskLevel,
+      potentialIssue: evaluation.potentialIssue,
+      recommendedAction: evaluation.recommendedAction,
+      humanInterventionRequired: evaluation.humanInterventionRequired,
+      detectedIssues: evaluation.detectedIssues,
+      completedMilestoneCount: milestones.filter((m) => m.completed).length,
+      totalMilestoneCount: milestones.length,
+      updatedAt: formatted.updatedAt || formatted.createdAt,
+    };
+  });
+
+  const stalledJourneysCount = activeJourneys.filter(
+    (j) => j.detectedIssues.length > 0
+  ).length;
+  const interventionRequiredCount = activeJourneys.filter(
+    (j) => j.humanInterventionRequired
+  ).length;
 
   return {
     totalRequests: Number(p.total_requests || 0),
@@ -96,6 +184,30 @@ export async function getAdminLogisticsOverview() {
     recycledRequests: Number(p.recycled_requests || 0),
     cancelledRequests: Number(p.cancelled_requests || 0),
     overdueAssignments: Number(o.overdue_assignments || 0),
+    stalledJourneysCount,
+    interventionRequiredCount,
+    dispatchSettings: {
+      automationPaused: Boolean(dispatchSettings.automationPaused),
+      defaultServiceRadiusKm: Number(
+        dispatchSettings.defaultServiceRadiusKm || 25
+      ),
+      maxActiveJobsPerPartner: Number(
+        dispatchSettings.maxActiveJobsPerPartner || 3
+      ),
+      staleLocationThresholdMinutes: staleThresholdMinutes,
+      journeyStartDelayMinutes: Number(
+        dispatchSettings.journeyStartDelayMinutes || 30
+      ),
+      pickupTransitDelayMinutes: Number(
+        dispatchSettings.pickupTransitDelayMinutes || 90
+      ),
+      deliveryTransitDelayMinutes: Number(
+        dispatchSettings.deliveryTransitDelayMinutes || 120
+      ),
+      acceptanceTimeoutMinutes: Number(
+        dispatchSettings.acceptanceTimeoutMinutes || 30
+      ),
+    },
     deliveries: {
       total: Number(d.total_deliveries || 0),
       inTransit: Number(d.in_transit || 0),
@@ -108,16 +220,26 @@ export async function getAdminLogisticsOverview() {
       available: Number(u.available_partners || 0),
       unavailable: Number(u.unavailable_partners || 0),
       inactive: Number(u.inactive_partners || 0),
+      locationSharingEnabled: Number(u.location_sharing_partners || 0),
+      staleLocation: Number(u.stale_location_partners || 0),
     },
+    activeJourneys,
   };
 }
 
 /**
  * Lists all collection partners with availability, service area, coordinates presence,
- * active job workload, max concurrent job limit, and verified deliveries count.
+ * location sharing toggle, GPS staleness, active job workload, max concurrent job limit,
+ * and verified deliveries count.
  */
 export async function listAdminPartnersStatus() {
   await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+
+  const dispatchSettings = await getDispatchSettings();
+  const staleThresholdMinutes = Number(
+    dispatchSettings.staleLocationThresholdMinutes || 15
+  );
 
   const res = await query(
     `SELECT
@@ -132,6 +254,8 @@ export async function listAdminPartnersStatus() {
        u.max_active_jobs,
        u.latitude,
        u.longitude,
+       u.location_sharing_enabled,
+       u.location_accuracy_m,
        u.last_location_updated_at,
        COALESCE(w.active_jobs_count, 0)::int AS active_jobs_count,
        COALESCE(d.completed_deliveries, 0)::int AS completed_deliveries
@@ -154,23 +278,45 @@ export async function listAdminPartnersStatus() {
     [ACTIVE_WORKLOAD_STATUSES, ROLES.COLLECTION_PARTNER]
   );
 
-  return res.rows.map((r) => ({
-    id: r.id,
-    fullName: r.full_name,
-    email: r.email,
-    phone: r.phone ?? null,
-    isActive: Boolean(r.is_active),
-    availabilityStatus: r.availability_status || 'UNAVAILABLE',
-    serviceArea: r.service_area ?? null,
-    serviceRadiusKm: r.service_radius_km !== null ? Number(r.service_radius_km) : 25,
-    maxActiveJobs: r.max_active_jobs !== null ? Number(r.max_active_jobs) : 3,
-    activeJobsCount: Number(r.active_jobs_count || 0),
-    completedDeliveries: Number(r.completed_deliveries || 0),
-    hasCoordinates: r.latitude !== null && r.longitude !== null,
-    latitude: r.latitude !== null ? Number(r.latitude) : null,
-    longitude: r.longitude !== null ? Number(r.longitude) : null,
-    lastLocationUpdatedAt: r.last_location_updated_at ?? null,
-  }));
+  const nowMs = Date.now();
+  return res.rows.map((r) => {
+    const hasCoordinates = r.latitude !== null && r.longitude !== null;
+    const updatedMs = r.last_location_updated_at
+      ? new Date(r.last_location_updated_at).getTime()
+      : NaN;
+    const locationAgeMinutes = Number.isFinite(updatedMs)
+      ? Math.max(0, Number(((nowMs - updatedMs) / 60000).toFixed(1)))
+      : null;
+    const isLocationStale =
+      !hasCoordinates ||
+      locationAgeMinutes === null ||
+      locationAgeMinutes > staleThresholdMinutes;
+
+    return {
+      id: r.id,
+      fullName: r.full_name,
+      email: r.email,
+      phone: r.phone ?? null,
+      isActive: Boolean(r.is_active),
+      availabilityStatus: r.availability_status || 'UNAVAILABLE',
+      serviceArea: r.service_area ?? null,
+      serviceRadiusKm: r.service_radius_km !== null ? Number(r.service_radius_km) : 25,
+      maxActiveJobs: r.max_active_jobs !== null ? Number(r.max_active_jobs) : 3,
+      activeJobsCount: Number(r.active_jobs_count || 0),
+      completedDeliveries: Number(r.completed_deliveries || 0),
+      hasCoordinates,
+      latitude: r.latitude !== null ? Number(r.latitude) : null,
+      longitude: r.longitude !== null ? Number(r.longitude) : null,
+      locationSharingEnabled: Boolean(r.location_sharing_enabled),
+      locationAccuracyM:
+        r.location_accuracy_m !== null && r.location_accuracy_m !== undefined
+          ? Number(r.location_accuracy_m)
+          : null,
+      lastLocationUpdatedAt: r.last_location_updated_at ?? null,
+      locationAgeMinutes,
+      isLocationStale,
+    };
+  });
 }
 
 /**
@@ -528,3 +674,319 @@ export async function syncManualAssignmentLogistics({
     ]);
   });
 }
+
+/**
+ * Updates dispatch automation pause state and configurable SLA / dispatch governance parameters (ADMIN only).
+ */
+export async function updateAdminLogisticsAutomation({
+  adminId,
+  automationPaused = null,
+  staleLocationThresholdMinutes = null,
+  defaultServiceRadiusKm = null,
+  maxActiveJobsPerPartner = null,
+  acceptanceTimeoutMinutes = null,
+  journeyStartDelayMinutes = null,
+  pickupTransitDelayMinutes = null,
+  deliveryTransitDelayMinutes = null,
+}) {
+  if (!adminId) {
+    throw createHttpError(403, 'Administrator authentication is required.');
+  }
+
+  await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+
+  const pausedBool =
+    typeof automationPaused === 'boolean' ? automationPaused : null;
+
+  const clampInt = (val, min, max) =>
+    val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))
+      ? Math.max(min, Math.min(max, Math.round(Number(val))))
+      : null;
+
+  const clampFloat = (val, min, max) =>
+    val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))
+      ? Math.round(Math.max(min, Math.min(max, Number(val))) * 100) / 100
+      : null;
+
+  const staleThresholdInt = clampInt(staleLocationThresholdMinutes, 5, 240);
+  const serviceRadiusNum = clampFloat(defaultServiceRadiusKm, 1, 500);
+  const maxActiveJobsInt = clampInt(maxActiveJobsPerPartner, 1, 50);
+  const acceptanceTimeoutInt = clampInt(acceptanceTimeoutMinutes, 5, 1440);
+  const journeyStartInt = clampInt(journeyStartDelayMinutes, 5, 1440);
+  const pickupTransitInt = clampInt(pickupTransitDelayMinutes, 10, 2880);
+  const deliveryTransitInt = clampInt(deliveryTransitDelayMinutes, 10, 4320);
+
+  await query(
+    `UPDATE dispatch_settings
+     SET automation_paused = COALESCE($1, automation_paused),
+         stale_location_threshold_minutes = COALESCE($2, stale_location_threshold_minutes),
+         default_service_radius_km = COALESCE($3, default_service_radius_km),
+         max_active_jobs_per_partner = COALESCE($4, max_active_jobs_per_partner),
+         acceptance_timeout_minutes = COALESCE($5, acceptance_timeout_minutes),
+         journey_start_delay_minutes = COALESCE($6, journey_start_delay_minutes),
+         pickup_transit_delay_minutes = COALESCE($7, pickup_transit_delay_minutes),
+         delivery_transit_delay_minutes = COALESCE($8, delivery_transit_delay_minutes),
+         updated_at = NOW()
+     WHERE id = 1`,
+    [
+      pausedBool,
+      staleThresholdInt,
+      serviceRadiusNum,
+      maxActiveJobsInt,
+      acceptanceTimeoutInt,
+      journeyStartInt,
+      pickupTransitInt,
+      deliveryTransitInt,
+    ]
+  );
+
+  const settings = await getDispatchSettings();
+  return {
+    automationPaused: Boolean(settings.automationPaused),
+    defaultServiceRadiusKm: Number(settings.defaultServiceRadiusKm || 25),
+    maxActiveJobsPerPartner: Number(settings.maxActiveJobsPerPartner || 5),
+    acceptanceTimeoutMinutes: Number(settings.acceptanceTimeoutMinutes || 30),
+    staleLocationThresholdMinutes: Number(
+      settings.staleLocationThresholdMinutes || 15
+    ),
+    journeyStartDelayMinutes: Number(settings.journeyStartDelayMinutes || 30),
+    pickupTransitDelayMinutes: Number(settings.pickupTransitDelayMinutes || 90),
+    deliveryTransitDelayMinutes: Number(
+      settings.deliveryTransitDelayMinutes || 120
+    ),
+  };
+}
+
+/**
+ * Resolves a logistics exception on a pickup request and records an auditable timeline event (ADMIN only).
+ */
+export async function resolveAdminLogisticsException({
+  adminId,
+  pickupId,
+  resolutionNotes,
+}) {
+  if (!adminId) {
+    throw createHttpError(403, 'Administrator authentication is required.');
+  }
+
+  const trimmedNotes =
+    typeof resolutionNotes === 'string' ? resolutionNotes.trim() : '';
+  if (trimmedNotes.length < 3 || trimmedNotes.length > 1000) {
+    throw createHttpError(
+      400,
+      'Resolution notes between 3 and 1000 characters are required.'
+    );
+  }
+
+  await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+
+  return withTransaction(async (client) => {
+    const check = await client.query(
+      `SELECT id, request_code, status, citizen_id, assigned_partner_id
+       FROM pickup_requests
+       WHERE id = $1
+       FOR UPDATE`,
+      [pickupId]
+    );
+
+    if (check.rows.length === 0) {
+      throw createHttpError(404, 'Pickup request not found.');
+    }
+
+    const row = check.rows[0];
+    const updateRes = await client.query(
+      `UPDATE pickup_requests
+       SET exception_resolved_at = NOW(),
+           exception_resolved_by = $1,
+           exception_resolution_notes = $2,
+           updated_at = NOW()
+       WHERE id = $3
+       RETURNING exception_resolved_at`,
+      [adminId, trimmedNotes, pickupId]
+    );
+
+    const resolvedAt = updateRes.rows[0]?.exception_resolved_at;
+
+    await recordLogisticsEvent(client, {
+      pickupRequestId: pickupId,
+      eventType: LOGISTICS_EVENT_TYPES.LOGISTICS_EXCEPTION_RESOLVED,
+      actorId: adminId,
+      actorRole: ROLES.ADMIN,
+      fromStatus: row.status,
+      toStatus: row.status,
+      summary: `Administrator resolved logistics exception: ${trimmedNotes}`,
+      metadata: {
+        resolutionNotes: trimmedNotes,
+        resolvedAt: resolvedAt ? new Date(resolvedAt).toISOString() : null,
+      },
+    });
+
+    await createNotificationIfNotExists(client, {
+      userId: row.citizen_id,
+      type: NOTIFICATION_TYPES.LOGISTICS_EXCEPTION_RESOLVED,
+      title: `Logistics Update: ${row.request_code}`,
+      message: `Administrator reviewed and resolved the logistics status on ${row.request_code}: ${trimmedNotes}`,
+      relatedPickupId: pickupId,
+      dedupeWindowMinutes: 15,
+    });
+
+    if (row.assigned_partner_id) {
+      await createNotificationIfNotExists(client, {
+        userId: row.assigned_partner_id,
+        type: NOTIFICATION_TYPES.LOGISTICS_EXCEPTION_RESOLVED,
+        title: `Logistics Exception Resolved: ${row.request_code}`,
+        message: `Admin resolution recorded for ${row.request_code}: ${trimmedNotes}`,
+        relatedPickupId: pickupId,
+        dedupeWindowMinutes: 15,
+      });
+    }
+
+    return {
+      pickupId,
+      requestCode: row.request_code,
+      status: row.status,
+      exceptionResolvedAt: resolvedAt,
+      exceptionResolutionNotes: trimmedNotes,
+    };
+  });
+}
+
+/**
+ * Autonomous Journey Monitor Scan: evaluates active pickup journeys against configured
+ * SLA and GPS staleness thresholds, records delay events if needed, and dispatches
+ * deduplicated notifications to affected partners, citizens, and administrators.
+ */
+export async function runAutonomousJourneyMonitorScan({ adminId = null } = {}) {
+  await ensureLogisticsDispatchSchema();
+  await ensureLiveLogisticsSchema();
+  await processExpiredAssignments({
+    actorId: adminId,
+    actorRole: ROLES.ADMIN,
+  }).catch(() => {});
+
+  const dispatchSettings = await getDispatchSettings();
+  const staleThresholdMinutes = Number(
+    dispatchSettings.staleLocationThresholdMinutes || 15
+  );
+
+  const res = await query(
+    `${HYDRATED_PICKUP_SELECT}
+     WHERE pr.status IN (
+       'ASSIGNED',
+       'ACCEPTED',
+       'PICKUP_IN_PROGRESS',
+       'COLLECTED',
+       'DELIVERY_IN_PROGRESS',
+       'AWAITING_RECYCLER_VERIFICATION'
+     )
+     ORDER BY pr.updated_at ASC
+     LIMIT 40`
+  );
+
+  const now = new Date();
+  let delayedCount = 0;
+  let interventionRequiredCount = 0;
+  let notificationsCreated = 0;
+  const evaluatedJourneys = [];
+
+  for (const row of res.rows) {
+    const formatted = formatPickupRequest(row, {
+      referenceTime: now,
+      staleThresholdMinutes,
+    });
+    const milestones = buildCanonicalJourneyMilestones(formatted, []);
+    const evaluation = evaluateJourneyLogisticsDeterministically({
+      pickup: formatted,
+      events: [],
+      locationLogs: [],
+      milestones,
+      dispatchSettings,
+      referenceTime: now,
+    });
+
+    if (evaluation.detectedIssues.length > 0) {
+      delayedCount += 1;
+    }
+    if (evaluation.humanInterventionRequired) {
+      interventionRequiredCount += 1;
+    }
+
+    const primaryIssue = evaluation.detectedIssues[0] || null;
+    if (primaryIssue) {
+      const issueSummary = primaryIssue.detail || primaryIssue.title || evaluation.potentialIssue;
+      if (formatted.assignedPartner?.id) {
+        const partnerNotif = await createNotificationIfNotExists(
+          { query },
+          {
+            userId: formatted.assignedPartner.id,
+            type: NOTIFICATION_TYPES.JOURNEY_DELAY_ALERT,
+            title: `Journey Action Needed: ${formatted.requestCode}`,
+            message: `${issueSummary} Recommended action: ${evaluation.recommendedAction}`,
+            relatedPickupId: formatted.id,
+            dedupeWindowMinutes: 30,
+          }
+        );
+        if (partnerNotif && !partnerNotif.deduplicated) {
+          notificationsCreated += 1;
+        }
+      }
+
+      if (
+        ['PICKUP_DELAYED', 'DELIVERY_DELAYED', 'ASSIGNMENT_ACCEPTANCE_OVERDUE'].includes(
+          primaryIssue.code
+        ) &&
+        formatted.citizenId
+      ) {
+        const citizenNotif = await createNotificationIfNotExists(
+          { query },
+          {
+            userId: formatted.citizenId,
+            type: NOTIFICATION_TYPES.JOURNEY_DELAY_ALERT,
+            title: `Pickup Status Notice: ${formatted.requestCode}`,
+            message: `EcoTrack Live Logistics Monitor detected a transit delay on ${formatted.requestCode}. Our operations team is monitoring the journey.`,
+            relatedPickupId: formatted.id,
+            dedupeWindowMinutes: 60,
+          }
+        );
+        if (citizenNotif && !citizenNotif.deduplicated) {
+          notificationsCreated += 1;
+        }
+      }
+
+      if (evaluation.humanInterventionRequired) {
+        await notifyActiveAdmins(
+          { query },
+          {
+            type: NOTIFICATION_TYPES.JOURNEY_DELAY_ALERT,
+            title: `Intervention Required: ${formatted.requestCode}`,
+            message: `${issueSummary} (${formatted.requestCode}).`,
+            relatedPickupId: formatted.id,
+            deduplicate: true,
+            dedupeWindowMinutes: 30,
+          }
+        );
+      }
+    }
+
+    evaluatedJourneys.push({
+      pickupId: formatted.id,
+      requestCode: formatted.requestCode,
+      status: formatted.status,
+      riskLevel: evaluation.riskLevel,
+      potentialIssue: evaluation.potentialIssue,
+      humanInterventionRequired: evaluation.humanInterventionRequired,
+      detectedIssues: evaluation.detectedIssues,
+    });
+  }
+
+  return {
+    scannedCount: evaluatedJourneys.length,
+    delayedCount,
+    interventionRequiredCount,
+    notificationsCreated,
+    evaluatedJourneys,
+  };
+}
+

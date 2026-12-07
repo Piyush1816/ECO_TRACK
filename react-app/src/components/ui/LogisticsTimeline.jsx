@@ -1,30 +1,49 @@
-import { CheckCircle2, Circle, Clock, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, Circle, Clock, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 const JOURNEY_STEPS = [
-  { key: 'REQUEST_SUBMITTED', label: 'Request Submitted' },
-  { key: 'PARTNER_ASSIGNED', label: 'Partner Assigned' },
-  { key: 'PARTNER_ACCEPTED', label: 'Partner Accepted' },
-  { key: 'PICKUP_STARTED', label: 'Pickup In Progress' },
-  { key: 'EWASTE_COLLECTED', label: 'E-Waste Collected' },
-  { key: 'DELIVERY_STARTED', label: 'Delivery to Recycling Centre In Progress' },
-  { key: 'DELIVERY_SUBMITTED', label: 'Delivered to Recycling Centre' },
-  { key: 'RECYCLER_DELIVERY_VERIFIED', label: 'Verified by Recycler' },
-  { key: 'RECYCLING_COMPLETED', label: 'Recycling Completed' },
+  { key: 'REQUEST_SUBMITTED', label: 'Pickup Request Created' },
+  { key: 'PARTNER_ASSIGNED', label: 'Collection Partner Assigned' },
+  { key: 'PARTNER_ACCEPTED', label: 'Partner Accepted Assignment' },
+  { key: 'PICKUP_STARTED', label: 'Partner En Route to Pickup' },
+  { key: 'PARTNER_ARRIVED_AT_PICKUP', label: 'Partner Arrived at Pickup Location' },
+  { key: 'COLLECTION_STARTED', label: 'E-Waste Inspection & Weighing Started' },
+  { key: 'EWASTE_COLLECTED', label: 'E-Waste Collected & Logged' },
+  { key: 'DELIVERY_STARTED', label: 'En Route to Recycling Centre' },
+  { key: 'PARTNER_ARRIVED_AT_RECYCLER', label: 'Arrived at Recycling Centre' },
+  { key: 'RECYCLER_DELIVERY_VERIFIED', label: 'Recycler Handover & Weight Verified' },
+  { key: 'RECYCLING_COMPLETED', label: 'Batch Recycling Completed' },
 ];
 
-const STATUS_TO_STEP_INDEX = {
-  PENDING: 0,
-  UNASSIGNED: 0,
-  REASSIGNMENT_REQUIRED: 0,
-  ASSIGNED: 1,
-  ACCEPTED: 2,
-  PICKUP_IN_PROGRESS: 3,
-  COLLECTED: 4,
-  DELIVERY_IN_PROGRESS: 5,
-  AWAITING_RECYCLER_VERIFICATION: 6,
-  DELIVERED: 7,
-  RECYCLED: 8,
-};
+function computeCurrentStepIndex(pickup) {
+  if (!pickup) return 0;
+  switch (pickup.status) {
+    case 'PENDING':
+    case 'UNASSIGNED':
+    case 'REASSIGNMENT_REQUIRED':
+      return 0;
+    case 'ASSIGNED':
+      return 1;
+    case 'ACCEPTED':
+      return 2;
+    case 'PICKUP_IN_PROGRESS':
+      if (pickup.collectionStartedAt) return 5;
+      if (pickup.arrivedAtPickupAt) return 4;
+      return 3;
+    case 'COLLECTED':
+      return 6;
+    case 'DELIVERY_IN_PROGRESS':
+      if (pickup.arrivedAtRecyclerAt) return 8;
+      return 7;
+    case 'AWAITING_RECYCLER_VERIFICATION':
+      return 8;
+    case 'DELIVERED':
+      return 9;
+    case 'RECYCLED':
+      return 10;
+    default:
+      return 0;
+  }
+}
 
 function formatTimestamp(iso) {
   if (!iso) return null;
@@ -39,14 +58,14 @@ function formatTimestamp(iso) {
 }
 
 /**
- * Chronological 9-step logistics timeline backed by persisted pickup_logistics_events
- * and pickup timestamps. Transparently reflects database status (not simulated GPS).
+ * Chronological 11-step logistics timeline backed by persisted pickup_logistics_events
+ * and pickup milestone timestamps. Transparently reflects database status (not simulated GPS).
  */
 export default function LogisticsTimeline({ pickup, events = [] }) {
   if (!pickup) return null;
 
   const isCancelled = pickup.status === 'CANCELLED';
-  const currentStepIndex = STATUS_TO_STEP_INDEX[pickup.status] ?? 0;
+  const currentStepIndex = computeCurrentStepIndex(pickup);
 
   // Map latest timestamp per step eventType
   const eventByStep = {};
@@ -54,20 +73,27 @@ export default function LogisticsTimeline({ pickup, events = [] }) {
     const type = evt.eventType;
     if (type === 'ADMIN_MANUAL_ASSIGNED') {
       eventByStep.PARTNER_ASSIGNED = evt;
+    } else if (type === 'DELIVERY_SUBMITTED' && !eventByStep.PARTNER_ARRIVED_AT_RECYCLER) {
+      eventByStep.PARTNER_ARRIVED_AT_RECYCLER = evt;
     } else {
       eventByStep[type] = evt;
     }
   }
 
-  // Fallback timestamps from pickup row when legacy Stage 1-8 pickups have no event log
+  // Fallback timestamps from pickup row when events are condensed
   const fallbackTimestamps = {
     REQUEST_SUBMITTED: pickup.createdAt,
+    PARTNER_ASSIGNED: pickup.assignedPartner ? pickup.createdAt : null,
     PARTNER_ACCEPTED: pickup.partnerAcceptedAt,
     PICKUP_STARTED: pickup.pickupStartedAt,
+    PARTNER_ARRIVED_AT_PICKUP: pickup.arrivedAtPickupAt,
+    COLLECTION_STARTED: pickup.collectionStartedAt,
     EWASTE_COLLECTED: pickup.collectionRecord?.collectionDate,
     DELIVERY_STARTED: pickup.deliveryStartedAt || pickup.deliveryRecord?.startedAt,
-    DELIVERY_SUBMITTED: pickup.deliveredAt || pickup.deliveryRecord?.deliveredAt,
-    RECYCLER_DELIVERY_VERIFIED: pickup.recyclerVerifiedAt || pickup.deliveryRecord?.verifiedAt,
+    PARTNER_ARRIVED_AT_RECYCLER:
+      pickup.arrivedAtRecyclerAt || pickup.deliveredAt || pickup.deliveryRecord?.deliveredAt,
+    RECYCLER_DELIVERY_VERIFIED:
+      pickup.recyclerVerifiedAt || pickup.deliveryRecord?.verifiedAt,
   };
 
   const exceptionEvents = events.filter((e) =>
@@ -77,7 +103,12 @@ export default function LogisticsTimeline({ pickup, events = [] }) {
       'UNASSIGNED_NO_PARTNER',
       'RECYCLER_DELIVERY_REJECTED',
       'REQUEST_CANCELLED',
+      'JOURNEY_DELAY_FLAGGED',
     ].includes(e.eventType)
+  );
+
+  const resolutionEvents = events.filter(
+    (e) => e.eventType === 'LOGISTICS_EXCEPTION_RESOLVED'
   );
 
   return (
@@ -85,9 +116,14 @@ export default function LogisticsTimeline({ pickup, events = [] }) {
       <div className="space-y-2.5">
         {JOURNEY_STEPS.map((step, index) => {
           const evt = eventByStep[step.key];
-          const ts = formatTimestamp(evt?.createdAt || fallbackTimestamps[step.key]);
+          const fallbackTs = fallbackTimestamps[step.key];
+          const ts = formatTimestamp(evt?.createdAt || fallbackTs);
           const isCompleted =
-            !isCancelled && (index < currentStepIndex || Boolean(evt) || index === currentStepIndex);
+            !isCancelled &&
+            (index < currentStepIndex ||
+              Boolean(evt) ||
+              Boolean(fallbackTs) ||
+              index === currentStepIndex);
           const isCurrent = !isCancelled && index === currentStepIndex;
 
           return (
@@ -159,6 +195,35 @@ export default function LogisticsTimeline({ pickup, events = [] }) {
               <span>{evt.summary}</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {(resolutionEvents.length > 0 || pickup.exceptionResolvedAt) && (
+        <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 space-y-1.5">
+          <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Administrator Exception Resolution</span>
+          </p>
+          {resolutionEvents.length > 0 ? (
+            resolutionEvents.map((evt) => (
+              <div
+                key={evt.id}
+                className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90"
+              >
+                <span className="font-mono opacity-75 mr-1.5">
+                  {formatTimestamp(evt.createdAt)}:
+                </span>
+                <span>{evt.summary}</span>
+              </div>
+            ))
+          ) : (
+            <div className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
+              <span className="font-mono opacity-75 mr-1.5">
+                {formatTimestamp(pickup.exceptionResolvedAt)}:
+              </span>
+              <span>{pickup.exceptionResolutionNotes || 'Exception resolved.'}</span>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -267,6 +267,26 @@ export function StatusIndicator({ status }) {
       icon: XCircle,
       color: 'text-red-700 dark:text-red-400',
     },
+    AUTHORIZED: {
+      label: 'Authorized',
+      icon: CheckCircle2,
+      color: 'text-[#087F8C] dark:text-[#54D6BE]',
+    },
+    USED: {
+      label: 'Used (Replacement Created)',
+      icon: CheckCircle2,
+      color: 'text-emerald-700 dark:text-emerald-400',
+    },
+    REVOKED: {
+      label: 'Revoked',
+      icon: XCircle,
+      color: 'text-red-700 dark:text-red-400',
+    },
+    EXPIRED: {
+      label: 'Expired',
+      icon: Clock,
+      color: 'text-amber-700 dark:text-amber-400',
+    },
   };
 
   const entry = map[normalized] || {
@@ -328,6 +348,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Confirm',
+  confirmVariant = 'primary',
+  confirmDisabled = false,
   cancelLabel = 'Cancel',
   loading = false,
   onConfirm,
@@ -341,7 +363,12 @@ export function ConfirmDialog({
         <Button variant="secondary" size="sm" onClick={onCancel} disabled={loading}>
           {cancelLabel}
         </Button>
-        <Button variant="primary" size="sm" onClick={onConfirm} disabled={loading}>
+        <Button
+          variant={confirmVariant}
+          size="sm"
+          onClick={onConfirm}
+          disabled={loading || confirmDisabled}
+        >
           {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
           <span>{confirmLabel}</span>
         </Button>

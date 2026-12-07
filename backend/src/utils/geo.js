@@ -96,13 +96,281 @@ export function validateCoordinatePair(rawLat, rawLng, { required = false, field
 }
 
 /**
- * Normalizes a service area string for explicit case-insensitive matching.
+ * Normalizes a service area string for safe, case-insensitive, whitespace- and
+ * punctuation-tolerant matching (e.g. "  Sector-18, Noida " -> "sector 18 noida").
  */
 export function normalizeServiceArea(value) {
   if (typeof value !== 'string') {
     return '';
   }
-  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+  return value
+    .replace(/[.,/_|;&()-]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Extracts explicit normalized zone segments from a service area string,
+ * supporting delimited multi-zone values (e.g. "LPU, Phagwara / Jalandhar")
+ * and parenthetical aliases (e.g. "Lovely Professional University (LPU)").
+ */
+export function extractServiceAreaSegments(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return [];
+  }
+
+  const rawParts = [];
+
+  // Extract parenthetical aliases like "(LPU)" as distinct candidate segments
+  const withoutParens = value.replace(/\(([^)]+)\)/g, (_match, inner) => {
+    if (inner && inner.trim()) {
+      rawParts.push(...inner.split(/[,;/|&]+/));
+    }
+    return ' ';
+  });
+
+  rawParts.push(...withoutParens.split(/[,;/|&]+/));
+
+  const seen = new Set();
+  const segments = [];
+  for (const part of rawParts) {
+    const normalized = normalizeServiceArea(part);
+    if (normalized.length >= 2 && !seen.has(normalized)) {
+      seen.add(normalized);
+      segments.push(normalized);
+    }
+  }
+  return segments;
+}
+
+/**
+ * Safely checks whether a pickup service area matches a partner/recycler service area.
+ *
+ * Rules:
+ * - Missing/empty area on either side NEVER matches.
+ * - Exact canonical normalized equality matches (handles case, extra whitespace,
+ *   and punctuation differences such as "Sector-18, Noida" vs "Sector 18 Noida").
+ * - Multi-zone or parenthetical alias equality matches ONLY when one side's full
+ *   canonical area equals an entire explicit segment of the other side
+ *   (e.g., partner "LPU, Phagwara" matches pickup "LPU", or pickup "LPU, Phagwara" /
+ *   "Lovely Professional University (LPU)" matches partner "LPU").
+ * - Never performs loose substring matching, and rejects cross-city collisions
+ *   such as "Sector 18, Gurgaon" vs "Sector 18, Noida" or "Noida" vs "Greater Noida".
+ */
+export function doServiceAreasMatch(pickupArea, partnerArea) {
+  const pickupNorm = normalizeServiceArea(pickupArea);
+  const partnerNorm = normalizeServiceArea(partnerArea);
+
+  if (!pickupNorm || !partnerNorm) {
+    return false;
+  }
+
+  if (pickupNorm === partnerNorm) {
+    return true;
+  }
+
+  const partnerSegments = extractServiceAreaSegments(partnerArea);
+  if (partnerSegments.includes(pickupNorm)) {
+    return true;
+  }
+
+  const pickupSegments = extractServiceAreaSegments(pickupArea);
+  if (pickupSegments.includes(partnerNorm)) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasValidCoords(lat, lng) {
+  return (
+    lat !== null &&
+    lat !== undefined &&
+    lng !== null &&
+    lng !== undefined &&
+    Number.isFinite(Number(lat)) &&
+    Number.isFinite(Number(lng))
+  );
+}
+
+/**
+ * Deterministically diagnoses the exact operational reason why automatic dispatch
+ * found zero eligible partners for a pickup request.
+ */
+export function diagnoseDispatchIneligibility({
+  pickup,
+  candidatePartners = [],
+  fleetCounts = null,
+  excludedPartnerIds = [],
+  defaultMaxActiveJobs = 3,
+  defaultServiceRadiusKm = 25,
+  fallbackStatus = 'UNASSIGNED',
+}) {
+  const excludedSet = new Set((excludedPartnerIds || []).map((id) => String(id)));
+  const isReassign = fallbackStatus === 'REASSIGNMENT_REQUIRED';
+  const queueSuffix = isReassign
+    ? 'Flagged for administrator assignment or automatic retry.'
+    : 'Queued for automatic retry when an eligible partner becomes available or administrator assignment.';
+
+  const availablePartners = (candidatePartners || []).filter(
+    (p) =>
+      p &&
+      p.id &&
+      p.isActive !== false &&
+      (!p.role || p.role === 'COLLECTION_PARTNER') &&
+      p.availabilityStatus === 'AVAILABLE'
+  );
+
+  const pickupHasCoords = hasValidCoords(pickup?.pickupLatitude, pickup?.pickupLongitude);
+  const pickupAreaNorm = normalizeServiceArea(pickup?.serviceArea);
+  const pickupAreaRaw =
+    typeof pickup?.serviceArea === 'string' && pickup.serviceArea.trim()
+      ? pickup.serviceArea.trim()
+      : null;
+
+  const counts = {
+    availablePartners: availablePartners.length,
+    excludedPartners: 0,
+    atCapacityPartners: 0,
+    openCapacityPartners: 0,
+    partnersWithCoords: 0,
+    partnersWithServiceArea: 0,
+    outOfRadiusPartners: 0,
+  };
+
+  if (availablePartners.length === 0) {
+    if (fleetCounts && Number(fleetCounts.activeTotal) === 0) {
+      return {
+        code: 'NO_ACTIVE_PARTNERS',
+        summary: `No active collection partners exist in the system. ${queueSuffix}`,
+        counts,
+      };
+    }
+    if (fleetCounts && Number(fleetCounts.activeTotal) > 0 && Number(fleetCounts.availableTotal) === 0) {
+      return {
+        code: 'ALL_PARTNERS_UNAVAILABLE',
+        summary: `All active collection partners (${fleetCounts.activeTotal}) are currently UNAVAILABLE. ${queueSuffix}`,
+        counts,
+      };
+    }
+    return {
+      code: 'NO_AVAILABLE_PARTNERS',
+      summary: isReassign
+        ? 'No additional available collection partner is currently online. Flagged for administrator assignment.'
+        : `No active collection partner is currently marked AVAILABLE. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  const nonExcluded = [];
+  for (const partner of availablePartners) {
+    if (excludedSet.has(String(partner.id))) {
+      counts.excludedPartners += 1;
+    } else {
+      nonExcluded.push(partner);
+    }
+  }
+
+  if (nonExcluded.length === 0) {
+    return {
+      code: 'ALL_PARTNERS_EXCLUDED',
+      summary: `All currently available collection partners previously rejected or timed out on this pickup. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  const openCapacity = [];
+  for (const partner of nonExcluded) {
+    const activeJobs = Number(partner.activeJobsCount ?? 0);
+    const maxJobs = Number(partner.maxActiveJobs ?? defaultMaxActiveJobs);
+    if (!Number.isFinite(activeJobs) || activeJobs >= maxJobs) {
+      counts.atCapacityPartners += 1;
+    } else {
+      openCapacity.push(partner);
+    }
+  }
+
+  counts.openCapacityPartners = openCapacity.length;
+
+  if (openCapacity.length === 0) {
+    return {
+      code: 'ALL_PARTNERS_AT_CAPACITY',
+      summary: `All available collection partners (${counts.atCapacityPartners}) are currently at maximum active job capacity. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  for (const partner of openCapacity) {
+    const pHasCoords = hasValidCoords(partner.latitude, partner.longitude);
+    const pHasArea = Boolean(normalizeServiceArea(partner.serviceArea));
+    if (pHasCoords) {
+      counts.partnersWithCoords += 1;
+      if (pickupHasCoords) {
+        const dist = calculateHaversineDistanceKm(
+          pickup.pickupLatitude,
+          pickup.pickupLongitude,
+          partner.latitude,
+          partner.longitude
+        );
+        const radiusKm = Number(partner.serviceRadiusKm ?? defaultServiceRadiusKm);
+        if (dist !== null && dist > radiusKm) {
+          counts.outOfRadiusPartners += 1;
+        }
+      }
+    }
+    if (pHasArea) {
+      counts.partnersWithServiceArea += 1;
+    }
+  }
+
+  if (!pickupHasCoords && !pickupAreaNorm) {
+    return {
+      code: 'MISSING_PICKUP_LOCATION_AND_SERVICE_AREA',
+      summary: `Pickup request has neither GPS coordinates nor a service area configured for automatic matching. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  if (!pickupHasCoords) {
+    if (counts.partnersWithServiceArea === 0) {
+      return {
+        code: 'PARTNERS_MISSING_SERVICE_AREA',
+        summary: `Available collection partners do not have a service area configured to match "${pickupAreaRaw}". ${queueSuffix}`,
+        counts,
+      };
+    }
+    return {
+      code: 'SERVICE_AREA_MISMATCH',
+      summary: `No available collection partner with open capacity serves service area "${pickupAreaRaw}". ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  // Pickup has GPS coordinates
+  if (counts.outOfRadiusPartners > 0) {
+    return {
+      code: 'OUTSIDE_SERVICE_RADIUS',
+      summary: pickupAreaRaw
+        ? `Pickup GPS location is outside the service radius of available partners and none matched service area "${pickupAreaRaw}". ${queueSuffix}`
+        : `Pickup GPS location is outside the configured service radius of all available collection partners. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  if (counts.partnersWithCoords === 0 && counts.partnersWithServiceArea === 0) {
+    return {
+      code: 'PARTNERS_MISSING_LOCATION_AND_SERVICE_AREA',
+      summary: `Available collection partners lack both GPS coordinates and service area configuration. ${queueSuffix}`,
+      counts,
+    };
+  }
+
+  return {
+    code: 'NO_ELIGIBLE_PARTNER',
+    summary: `No eligible available collection partner matched distance or service area. ${queueSuffix}`,
+    counts,
+  };
 }
 
 /**
@@ -116,14 +384,14 @@ export function normalizeServiceArea(value) {
  *    - Primary sort: nearest distance (ascending).
  *    - Secondary sort: lowest activeJobsCount (ascending).
  *    - Deterministic tie-breaker: partner id (ascending).
- *    - If NO coordinate-matched partner is within radius, falls back ONLY to an explicit
- *      case-insensitive serviceArea match (never an arbitrary/random partner).
+ *    - If NO coordinate-matched partner is within radius, falls back ONLY to a safe
+ *      explicit serviceArea match (never an arbitrary/random partner).
  * 3. When pickup lacks coordinates:
  *    - Matches ONLY partners whose explicit serviceArea matches pickup.serviceArea
- *      (or appears as an explicit word/segment in pickup.pickupAddress when pickup.serviceArea is set).
+ *      via doServiceAreasMatch() (normalized case/whitespace/punctuation & explicit zones).
  *    - Sorted by lowest activeJobsCount ascending, then id ascending.
  *    - If neither coordinates nor explicit serviceArea match, returns [] so the pickup
- *      safely becomes UNASSIGNED / REASSIGNMENT_REQUIRED for Admin assignment.
+ *      safely becomes UNASSIGNED / REASSIGNMENT_REQUIRED.
  */
 export function rankEligiblePartners({
   pickup,
@@ -150,26 +418,12 @@ export function rankEligiblePartners({
     return true;
   });
 
-  const hasPickupCoords =
-    pickup?.pickupLatitude !== null &&
-    pickup?.pickupLatitude !== undefined &&
-    pickup?.pickupLongitude !== null &&
-    pickup?.pickupLongitude !== undefined &&
-    Number.isFinite(Number(pickup.pickupLatitude)) &&
-    Number.isFinite(Number(pickup.pickupLongitude));
+  const hasPickupCoords = hasValidCoords(pickup?.pickupLatitude, pickup?.pickupLongitude);
 
   if (hasPickupCoords) {
     const geoMatched = [];
     for (const partner of baseEligible) {
-      const hasPartnerCoords =
-        partner.latitude !== null &&
-        partner.latitude !== undefined &&
-        partner.longitude !== null &&
-        partner.longitude !== undefined &&
-        Number.isFinite(Number(partner.latitude)) &&
-        Number.isFinite(Number(partner.longitude));
-
-      if (!hasPartnerCoords) continue;
+      if (!hasValidCoords(partner.latitude, partner.longitude)) continue;
 
       const distanceKm = calculateHaversineDistanceKm(
         pickup.pickupLatitude,
@@ -211,10 +465,7 @@ export function rankEligiblePartners({
   }
 
   const areaMatched = baseEligible
-    .filter((partner) => {
-      const partnerArea = normalizeServiceArea(partner.serviceArea);
-      return Boolean(partnerArea) && partnerArea === pickupArea;
-    })
+    .filter((partner) => doServiceAreasMatch(pickup?.serviceArea, partner.serviceArea))
     .map((partner) => ({
       ...partner,
       distanceKm: null,
@@ -249,23 +500,11 @@ export function selectBestRecycler({ pickup, recyclers }) {
     return null;
   }
 
-  const hasPickupCoords =
-    pickup?.pickupLatitude !== null &&
-    pickup?.pickupLatitude !== undefined &&
-    pickup?.pickupLongitude !== null &&
-    pickup?.pickupLongitude !== undefined &&
-    Number.isFinite(Number(pickup.pickupLatitude)) &&
-    Number.isFinite(Number(pickup.pickupLongitude));
+  const hasPickupCoords = hasValidCoords(pickup?.pickupLatitude, pickup?.pickupLongitude);
 
   if (hasPickupCoords) {
     const withDist = activeRecyclers
-      .filter(
-        (r) =>
-          r.latitude !== null &&
-          r.latitude !== undefined &&
-          r.longitude !== null &&
-          r.longitude !== undefined
-      )
+      .filter((r) => hasValidCoords(r.latitude, r.longitude))
       .map((r) => ({
         ...r,
         distanceKm: calculateHaversineDistanceKm(
@@ -288,8 +527,8 @@ export function selectBestRecycler({ pickup, recyclers }) {
 
   const pickupArea = normalizeServiceArea(pickup?.serviceArea);
   if (pickupArea) {
-    const areaMatch = activeRecyclers.find(
-      (r) => normalizeServiceArea(r.serviceArea) === pickupArea
+    const areaMatch = activeRecyclers.find((r) =>
+      doServiceAreasMatch(pickup?.serviceArea, r.serviceArea)
     );
     if (areaMatch) {
       return { ...areaMatch, distanceKm: null };

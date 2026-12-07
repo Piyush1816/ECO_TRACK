@@ -9,7 +9,11 @@ import {
   PICKUP_STATUSES,
   ROLES,
 } from '../utils/constants.js';
-import { rankEligiblePartners, selectBestRecycler } from '../utils/geo.js';
+import {
+  diagnoseDispatchIneligibility,
+  rankEligiblePartners,
+  selectBestRecycler,
+} from '../utils/geo.js';
 import { createNotification, notifyActiveAdmins } from './notificationService.js';
 
 export const ACTIVE_WORKLOAD_STATUSES = Object.freeze([
@@ -70,15 +74,27 @@ export async function getDispatchSettings(executor = null) {
   const run = executor?.query ? executor.query.bind(executor) : query;
   try {
     const res = await run(
-      `SELECT acceptance_timeout_minutes, max_active_jobs_per_partner, default_service_radius_km
+      `SELECT *
        FROM dispatch_settings
        WHERE id = 1`
     );
     if (res.rows.length > 0) {
+      const r = res.rows[0];
       return {
-        acceptanceTimeoutMinutes: Number(res.rows[0].acceptance_timeout_minutes),
-        maxActiveJobsPerPartner: Number(res.rows[0].max_active_jobs_per_partner),
-        defaultServiceRadiusKm: Number(res.rows[0].default_service_radius_km),
+        acceptanceTimeoutMinutes: Number(
+          r.acceptance_timeout_minutes ?? env.dispatch.acceptanceTimeoutMinutes
+        ),
+        maxActiveJobsPerPartner: Number(
+          r.max_active_jobs_per_partner ?? env.dispatch.maxActiveJobsPerPartner
+        ),
+        defaultServiceRadiusKm: Number(
+          r.default_service_radius_km ?? env.dispatch.defaultServiceRadiusKm
+        ),
+        automationPaused: Boolean(r.automation_paused),
+        staleLocationThresholdMinutes: Number(r.stale_location_threshold_minutes ?? 15),
+        journeyStartDelayMinutes: Number(r.journey_start_delay_minutes ?? 30),
+        pickupTransitDelayMinutes: Number(r.pickup_transit_delay_minutes ?? 60),
+        deliveryTransitDelayMinutes: Number(r.delivery_transit_delay_minutes ?? 90),
       };
     }
   } catch {
@@ -88,6 +104,11 @@ export async function getDispatchSettings(executor = null) {
     acceptanceTimeoutMinutes: env.dispatch.acceptanceTimeoutMinutes,
     maxActiveJobsPerPartner: env.dispatch.maxActiveJobsPerPartner,
     defaultServiceRadiusKm: env.dispatch.defaultServiceRadiusKm,
+    automationPaused: false,
+    staleLocationThresholdMinutes: 15,
+    journeyStartDelayMinutes: 30,
+    pickupTransitDelayMinutes: 60,
+    deliveryTransitDelayMinutes: 90,
   };
 }
 
@@ -107,6 +128,7 @@ export async function autoAssignPickupInTransaction(
     actorId = null,
     actorRole = null,
     fallbackStatus = PICKUP_STATUSES.UNASSIGNED,
+    recordFailureEvent = true,
   }
 ) {
   const pickupRes = await client.query(
@@ -148,6 +170,43 @@ export async function autoAssignPickupInTransaction(
   ];
 
   const settings = await getDispatchSettings(client);
+
+  if (settings.automationPaused && source === DISPATCH_ASSIGNMENT_SOURCES.AUTO_DISPATCH) {
+    await client.query(
+      `UPDATE pickup_requests
+       SET status = $1,
+           assigned_partner_id = NULL,
+           assignment_distance_km = NULL,
+           acceptance_expires_at = NULL,
+           partner_accepted_at = NULL
+       WHERE id = $2`,
+      [fallbackStatus, pickupId]
+    );
+    const pausedMessage =
+      'Automatic partner dispatch is currently paused by an administrator. Queued for manual assignment or automation resume.';
+    if (recordFailureEvent) {
+      await recordLogisticsEvent(client, {
+        pickupRequestId: pickupId,
+        eventType: LOGISTICS_EVENT_TYPES.UNASSIGNED_NO_PARTNER,
+        actorId,
+        actorRole,
+        fromStatus: previousStatus,
+        toStatus: fallbackStatus,
+        summary: pausedMessage,
+        metadata: {
+          source,
+          reason: 'AUTOMATION_PAUSED',
+          diagnosticMessage: pausedMessage,
+        },
+      });
+    }
+    return {
+      assigned: false,
+      status: fallbackStatus,
+      reason: 'AUTOMATION_PAUSED',
+      diagnosticMessage: pausedMessage,
+    };
+  }
 
   // Fetch all active, AVAILABLE collection partners along with their current active workload
   const partnersRes = await client.query(
@@ -213,7 +272,56 @@ export async function autoAssignPickupInTransaction(
   });
 
   if (ranked.length === 0) {
-    // No eligible partner found -> safely mark UNASSIGNED or REASSIGNMENT_REQUIRED for Admin
+    let fleetCounts = null;
+    if (candidatePartners.length === 0) {
+      try {
+        const fleetRes = await client.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE is_active = TRUE)::int AS active_total,
+             COUNT(*) FILTER (WHERE is_active = TRUE AND availability_status = $2)::int AS available_total
+           FROM users
+           WHERE role = $1`,
+          [ROLES.COLLECTION_PARTNER, PARTNER_AVAILABILITY_STATUSES.AVAILABLE]
+        );
+        const fleetRow = fleetRes?.rows?.[0];
+        if (fleetRow && fleetRow.active_total !== undefined) {
+          fleetCounts = {
+            activeTotal: Number(fleetRow.active_total || 0),
+            availableTotal: Number(fleetRow.available_total || 0),
+          };
+        }
+      } catch {
+        fleetCounts = null;
+      }
+    }
+
+    const diagnostic = diagnoseDispatchIneligibility({
+      pickup: {
+        pickupLatitude: pickup.pickup_latitude !== null ? Number(pickup.pickup_latitude) : null,
+        pickupLongitude: pickup.pickup_longitude !== null ? Number(pickup.pickup_longitude) : null,
+        serviceArea: pickup.service_area || null,
+        pickupAddress: pickup.pickup_address || '',
+      },
+      candidatePartners,
+      fleetCounts,
+      excludedPartnerIds: excludedIds,
+      defaultMaxActiveJobs: settings.maxActiveJobsPerPartner,
+      defaultServiceRadiusKm: settings.defaultServiceRadiusKm,
+      fallbackStatus,
+    });
+
+    if (!recordFailureEvent) {
+      return {
+        assigned: false,
+        status: previousStatus,
+        reason: diagnostic.code,
+        explanation: diagnostic.summary,
+        candidatesChecked: candidatePartners.length,
+        diagnosticCounts: diagnostic.counts,
+      };
+    }
+
+    // No eligible partner found -> safely mark UNASSIGNED or REASSIGNMENT_REQUIRED
     await client.query(
       `UPDATE pickup_requests
        SET status = $1,
@@ -225,10 +333,7 @@ export async function autoAssignPickupInTransaction(
       [fallbackStatus, pickupId]
     );
 
-    const summary =
-      fallbackStatus === PICKUP_STATUSES.REASSIGNMENT_REQUIRED
-        ? 'No additional eligible collection partner is currently available. Flagged for administrator assignment.'
-        : 'No eligible available collection partner matched distance or service area. Queued for administrator assignment.';
+    const summary = diagnostic.summary;
 
     await recordLogisticsEvent(client, {
       pickupRequestId: pickupId,
@@ -239,6 +344,8 @@ export async function autoAssignPickupInTransaction(
       toStatus: fallbackStatus,
       summary,
       metadata: {
+        diagnosticReason: diagnostic.code,
+        diagnosticCounts: diagnostic.counts,
         excludedPartnerCount: excludedIds.length,
         availableCandidatesChecked: candidatePartners.length,
       },
@@ -247,15 +354,17 @@ export async function autoAssignPickupInTransaction(
     await notifyActiveAdmins(client, {
       type: NOTIFICATION_TYPES.REASSIGNMENT_NEEDED,
       title: `Manual Dispatch Needed: ${pickup.request_code}`,
-      message: `${pickup.request_code} could not be automatically matched to an available partner and is now ${fallbackStatus}.`,
+      message: `${pickup.request_code} could not be automatically matched (${diagnostic.code}) and is now ${fallbackStatus}. ${summary}`,
       relatedPickupId: pickupId,
     });
 
     return {
       assigned: false,
       status: fallbackStatus,
-      reason: 'NO_ELIGIBLE_PARTNER',
+      reason: diagnostic.code,
+      explanation: summary,
       candidatesChecked: candidatePartners.length,
+      diagnosticCounts: diagnostic.counts,
     };
   }
 
@@ -545,6 +654,72 @@ export async function processExpiredAssignments({ actorId = null, actorRole = 'S
     return {
       processedCount: processed.length,
       processed,
+    };
+  });
+}
+
+/**
+ * Re-runs the single existing automatic dispatch engine for waiting unassigned
+ * pickups (PENDING, UNASSIGNED, REASSIGNMENT_REQUIRED) when partner availability,
+ * service area, coordinates, or job capacity changes.
+ *
+ * Uses FOR UPDATE SKIP LOCKED and recordFailureEvent: false so non-matching
+ * pickups remain untouched without duplicate timeline events or admin alerts.
+ */
+export async function retryEligibleUnassignedPickups({
+  actorId = null,
+  actorRole = 'SYSTEM',
+  limit = 10,
+} = {}) {
+  const safeLimit = Math.min(25, Math.max(1, Number.parseInt(String(limit), 10) || 10));
+
+  return withTransaction(async (client) => {
+    const waitingRes = await client.query(
+      `SELECT id, request_code, status
+       FROM pickup_requests
+       WHERE status = ANY($1::text[])
+         AND assigned_partner_id IS NULL
+       ORDER BY created_at ASC, id ASC
+       LIMIT $2
+       FOR UPDATE SKIP LOCKED`,
+      [
+        [
+          PICKUP_STATUSES.PENDING,
+          PICKUP_STATUSES.UNASSIGNED,
+          PICKUP_STATUSES.REASSIGNMENT_REQUIRED,
+        ],
+        safeLimit,
+      ]
+    );
+
+    const assignedPickups = [];
+
+    for (const row of waitingRes.rows) {
+      const dispatch = await autoAssignPickupInTransaction(client, {
+        pickupId: row.id,
+        source: DISPATCH_ASSIGNMENT_SOURCES.AUTO_RETRY,
+        actorId,
+        actorRole,
+        fallbackStatus: row.status,
+        recordFailureEvent: false,
+      });
+
+      if (dispatch.assigned) {
+        assignedPickups.push({
+          pickupId: row.id,
+          requestCode: row.request_code,
+          partnerId: dispatch.partner?.id || null,
+          partnerName: dispatch.partner?.fullName || null,
+          matchMode: dispatch.partner?.matchMode || null,
+          distanceKm: dispatch.partner?.distanceKm ?? null,
+        });
+      }
+    }
+
+    return {
+      checkedCount: waitingRes.rows.length,
+      assignedCount: assignedPickups.length,
+      assignedPickups,
     };
   });
 }

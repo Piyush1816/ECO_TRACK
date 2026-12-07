@@ -66,14 +66,31 @@ export function errorHandler(err, _req, res, _next) {
   }
 
   const statusCode = err.statusCode || 500;
+  const isAiDiagnosticError = Boolean(
+    (typeof err.code === 'string' && err.code.startsWith('AI_')) ||
+      err.diagnostics
+  );
+
   const response = {
     error:
-      statusCode >= 500
+      statusCode >= 500 && !isAiDiagnosticError
         ? 'An internal server error occurred.'
         : err.message || 'Request failed.',
   };
 
-  if (statusCode < 500 && err.details) {
+  if (err.code && (statusCode < 500 || isAiDiagnosticError)) {
+    response.code = err.code;
+  }
+
+  if (err.category && isAiDiagnosticError) {
+    response.category = err.category;
+  }
+
+  if (err.diagnostics && isAiDiagnosticError) {
+    response.diagnostics = err.diagnostics;
+  }
+
+  if ((statusCode < 500 || isAiDiagnosticError) && err.details) {
     response.details = err.details;
   }
 
@@ -83,3 +100,4 @@ export function errorHandler(err, _req, res, _next) {
 
   return res.status(statusCode).json(response);
 }
+

@@ -327,6 +327,207 @@ export function validatePartnerLocationPayload(rawBody) {
   return { ok: true, data };
 }
 
+export const FORBIDDEN_PARTNER_IDENTITY_FIELDS = Object.freeze([
+  'id',
+  'userId',
+  'user_id',
+  'partnerId',
+  'partner_id',
+  'assignedPartnerId',
+  'assigned_partner_id',
+  'collectionPartnerId',
+  'collection_partner_id',
+  'role',
+  'userRole',
+  'user_role',
+  'status',
+  'verifiedWeightKg',
+  'verified_weight_kg',
+  'eprCredits',
+  'epr_credits',
+]);
+
+/**
+ * Validates PATCH /api/v1/partner/location-sharing request body.
+ * Strictly blocks any client attempt to forge partnerId/userId.
+ */
+export function validatePartnerLocationSharingPayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, FORBIDDEN_PARTNER_IDENTITY_FIELDS);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Collection partners cannot supply forged partner identities or role overrides when toggling location sharing.',
+      details: { restrictedFields },
+    };
+  }
+
+  const rawEnabled =
+    body.enabled !== undefined ? body.enabled : body.locationSharingEnabled;
+
+  if (typeof rawEnabled !== 'boolean') {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Validation failed.',
+      details: {
+        enabled: 'enabled (boolean true or false) is required.',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      enabled: rawEnabled,
+    },
+  };
+}
+
+/**
+ * Validates POST /api/v1/partner/location/ping request body.
+ * Requires valid GPS latitude (-90..90) and longitude (-180..180) and blocks any
+ * client-supplied partnerId or userId override with 403.
+ */
+export function validatePartnerLiveLocationPingPayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, FORBIDDEN_PARTNER_IDENTITY_FIELDS);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Collection partners can only update their own authenticated location and cannot pass partnerId or userId overrides.',
+      details: { restrictedFields },
+    };
+  }
+
+  const validationErrors = {};
+
+  if (
+    body.latitude === undefined ||
+    body.latitude === null ||
+    body.latitude === '' ||
+    body.longitude === undefined ||
+    body.longitude === null ||
+    body.longitude === ''
+  ) {
+    validationErrors.location =
+      'Both valid latitude (-90 to 90) and longitude (-180 to 180) are required for a live GPS location ping.';
+  } else {
+    const coordCheck = validateCoordinatePair(body.latitude, body.longitude, {
+      required: true,
+      fieldPrefix: 'Partner',
+    });
+    if (coordCheck.errors.length > 0 || coordCheck.latitude === null || coordCheck.longitude === null) {
+      validationErrors.location =
+        coordCheck.errors.join(' ') || 'Invalid GPS coordinate pair.';
+    }
+  }
+
+  let accuracyM = null;
+  if (body.accuracyM !== undefined && body.accuracyM !== null && body.accuracyM !== '') {
+    const acc = Number(body.accuracyM);
+    if (!Number.isFinite(acc) || acc < 0 || acc > 50000) {
+      validationErrors.accuracyM = 'accuracyM must be a number between 0 and 50000 meters.';
+    } else {
+      accuracyM = Number(acc.toFixed(2));
+    }
+  }
+
+  let pickupId = null;
+  if (body.pickupId !== undefined && body.pickupId !== null && body.pickupId !== '') {
+    if (typeof body.pickupId !== 'string' || body.pickupId.trim().length > 80) {
+      validationErrors.pickupId = 'pickupId must be a valid pickup identifier string.';
+    } else {
+      pickupId = body.pickupId.trim();
+    }
+  }
+
+  if (Object.keys(validationErrors).length > 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Validation failed.',
+      details: validationErrors,
+    };
+  }
+
+  const coordCheck = validateCoordinatePair(body.latitude, body.longitude, {
+    required: true,
+    fieldPrefix: 'Partner',
+  });
+
+  return {
+    ok: true,
+    data: {
+      latitude: coordCheck.latitude,
+      longitude: coordCheck.longitude,
+      accuracyM,
+      pickupId,
+    },
+  };
+}
+
+/**
+ * Validates partner journey milestone transition payloads
+ * (arrive-pickup, start-collection, arrive-recycler).
+ */
+export function validatePartnerMilestonePayload(rawBody) {
+  const body =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
+  const restrictedFields = findForbiddenFields(body, [
+    ...FORBIDDEN_PARTNER_ACCEPT_FIELDS,
+    'arrivedAtPickupAt',
+    'arrived_at_pickup_at',
+    'collectionStartedAt',
+    'collection_started_at',
+    'arrivedAtRecyclerAt',
+    'arrived_at_recycler_at',
+    'createdAt',
+    'created_at',
+    'timestamp',
+  ]);
+  if (restrictedFields.length > 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        'Collection partners cannot override partner identity, status, server timestamps, weights, or verification fields.',
+      details: { restrictedFields },
+    };
+  }
+
+  let notes = null;
+  if (body.notes !== undefined && body.notes !== null && body.notes !== '') {
+    if (typeof body.notes !== 'string' || body.notes.trim().length > 500) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Validation failed.',
+        details: {
+          notes: 'Milestone notes must be a string of at most 500 characters.',
+        },
+      };
+    }
+    notes = body.notes.trim();
+  }
+
+  return {
+    ok: true,
+    data: {
+      notes,
+    },
+  };
+}
+
 export function validateRecordCollectionPayload(rawBody) {
   const body =
     rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};

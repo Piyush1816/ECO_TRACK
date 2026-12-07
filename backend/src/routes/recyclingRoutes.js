@@ -10,6 +10,9 @@ import {
   verifyDelivery,
   getFacilityProfile,
   patchFacilityProfile,
+  getRecyclerRecoveryAuthorizations,
+  getRecyclerRecoveryAuthorization,
+  createReplacementBatch,
 } from '../controllers/recyclingController.js';
 import { authenticateToken, authorizeRoles } from '../middleware/authMiddleware.js';
 import { ROLES } from '../utils/constants.js';
@@ -88,6 +91,28 @@ router.patch(
   authenticateToken,
   authorizeRoles(ROLES.RECYCLER),
   updateBatch
+);
+
+// Admin-Authorized Batch Recovery APIs (/api/v1/recycling/recovery-authorizations/*)
+router.get(
+  '/recovery-authorizations',
+  authenticateToken,
+  authorizeRoles(ROLES.RECYCLER),
+  getRecyclerRecoveryAuthorizations
+);
+
+router.get(
+  '/recovery-authorizations/:id',
+  authenticateToken,
+  authorizeRoles(ROLES.RECYCLER),
+  getRecyclerRecoveryAuthorization
+);
+
+router.post(
+  '/recovery-authorizations/:id/create-replacement',
+  authenticateToken,
+  authorizeRoles(ROLES.RECYCLER),
+  createReplacementBatch
 );
 
 export default router;

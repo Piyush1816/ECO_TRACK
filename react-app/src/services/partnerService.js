@@ -103,6 +103,61 @@ export function submitPartnerDelivery(
   return apiPost(`/partner/pickups/${encodeURIComponent(pickupId)}/deliver`, payload);
 }
 
+export function updatePartnerLocationSharing(enabled) {
+  return apiPatch('/partner/location-sharing', {
+    enabled: Boolean(enabled),
+  });
+}
+
+export function sendPartnerLocationPing({
+  latitude,
+  longitude,
+  accuracyM = null,
+  pickupId = null,
+}) {
+  const payload = {
+    latitude: Number(latitude),
+    longitude: Number(longitude),
+  };
+  if (accuracyM !== null && accuracyM !== undefined && accuracyM !== '') {
+    payload.accuracyM = Number(accuracyM);
+  }
+  if (pickupId) {
+    payload.pickupId = pickupId;
+  }
+  return apiPost('/partner/location/ping', payload);
+}
+
+export function markPartnerArrivedAtPickup(pickupId, { notes = '' } = {}) {
+  const payload = {};
+  if (notes && notes.trim()) {
+    payload.notes = notes.trim();
+  }
+  return apiPatch(`/partner/pickups/${encodeURIComponent(pickupId)}/arrive-pickup`, payload);
+}
+
+export function startPartnerCollectionAtPickup(pickupId, { notes = '' } = {}) {
+  const payload = {};
+  if (notes && notes.trim()) {
+    payload.notes = notes.trim();
+  }
+  return apiPatch(
+    `/partner/pickups/${encodeURIComponent(pickupId)}/start-collection`,
+    payload
+  );
+}
+
+export function markPartnerArrivedAtRecycler(pickupId, { notes = '' } = {}) {
+  const payload = {};
+  if (notes && notes.trim()) {
+    payload.notes = notes.trim();
+  }
+  return apiPatch(
+    `/partner/pickups/${encodeURIComponent(pickupId)}/arrive-recycler`,
+    payload
+  );
+}
+
 export function listPartnerCollections(
   { page = 1, limit = 10, verificationStatus = '' } = {},
   { signal } = {}
@@ -116,3 +171,4 @@ export function listPartnerCollections(
 export function getPartnerCollectionById(collectionId, { signal } = {}) {
   return apiGet(`/partner/collections/${encodeURIComponent(collectionId)}`, { signal });
 }
+

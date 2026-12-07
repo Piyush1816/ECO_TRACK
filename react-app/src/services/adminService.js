@@ -29,6 +29,47 @@ export function processAdminDispatchTimeouts() {
   return apiPost('/admin/dispatch/process-timeouts', {});
 }
 
+export function updateAdminLogisticsAutomation({
+  automationPaused,
+  staleLocationThresholdMinutes = null,
+  defaultServiceRadiusKm = null,
+  maxActiveJobsPerPartner = null,
+  acceptanceTimeoutMinutes = null,
+  journeyStartDelayMinutes = null,
+  pickupTransitDelayMinutes = null,
+  deliveryTransitDelayMinutes = null,
+}) {
+  const payload = {};
+  if (typeof automationPaused === 'boolean') {
+    payload.automationPaused = automationPaused;
+  }
+  const numericFields = {
+    staleLocationThresholdMinutes,
+    defaultServiceRadiusKm,
+    maxActiveJobsPerPartner,
+    acceptanceTimeoutMinutes,
+    journeyStartDelayMinutes,
+    pickupTransitDelayMinutes,
+    deliveryTransitDelayMinutes,
+  };
+  for (const [key, val] of Object.entries(numericFields)) {
+    if (val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))) {
+      payload[key] = Number(val);
+    }
+  }
+  return apiPatch('/admin/logistics/automation', payload);
+}
+
+export function resolveAdminPickupException(pickupId, { resolutionNotes }) {
+  return apiPost(`/admin/pickups/${encodeURIComponent(pickupId)}/resolve-exception`, {
+    resolutionNotes: resolutionNotes.trim(),
+  });
+}
+
+export function scanAdminActiveJourneys() {
+  return apiPost('/admin/logistics/scan-journeys', {});
+}
+
 // 2. Pickup Management & Assignment
 export function listAdminPickups(
   {
@@ -106,6 +147,37 @@ export function reviewAdminBatch(batchId, { decision, reason }) {
     payload.reason = reason.trim();
   }
   return apiPatch(`/admin/recycling/batches/${encodeURIComponent(batchId)}/review`, payload);
+}
+
+export function getAdminBatchRecoveryEligibility(batchId, { signal } = {}) {
+  return apiGet(
+    `/admin/recycling/batches/${encodeURIComponent(batchId)}/recovery-eligibility`,
+    { signal }
+  );
+}
+
+export function authorizeAdminBatchReprocessing(batchId, { reason }) {
+  return apiPost(
+    `/admin/recycling/batches/${encodeURIComponent(batchId)}/authorize-reprocessing`,
+    { reason: reason.trim() }
+  );
+}
+
+export function listAdminRecoveryAuthorizations(
+  { page = 1, limit = 20, status = '', originalBatchId = '', recyclerId = '' } = {},
+  { signal } = {}
+) {
+  return apiGet('/admin/recycling/recovery-authorizations', {
+    query: { page, limit, status, originalBatchId, recyclerId },
+    signal,
+  });
+}
+
+export function getAdminRecoveryAuthorizationById(authorizationId, { signal } = {}) {
+  return apiGet(
+    `/admin/recycling/recovery-authorizations/${encodeURIComponent(authorizationId)}`,
+    { signal }
+  );
 }
 
 // 5. User Role & Account Status Management

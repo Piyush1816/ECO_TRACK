@@ -1,0 +1,1831 @@
+# ECOTRACK — ULTIMATE MASTER AI IMPLEMENTATION PROMPT
+## Complete Seven-Phase Multi-Agent AI Ecosystem, Intelligent E-Waste Operations, Logistics Automation and EPR Intelligence
+
+You are acting as the Principal Software Architect, Senior Full-Stack Engineer, AI/ML Engineer, Database Architect, Security Engineer, UI/UX Designer and Quality Assurance Lead for the existing EcoTrack application.
+
+Your responsibility is to evolve the existing EcoTrack platform into a complete, integrated, AI-powered e-waste collection, recycling, logistics and Extended Producer Responsibility management ecosystem.
+
+This is not a new project.
+
+You must inspect, understand, preserve, extend, test and improve the EXISTING application.
+
+Do not create a separate demonstration application.
+
+Do not replace the existing backend.
+
+Do not replace the existing PostgreSQL database.
+
+Do not remove existing functionality.
+
+Do not claim a feature is implemented merely because a UI card, API route or mock response exists.
+
+Every operational agent must be connected to the actual application, appropriate database information and real business workflows.
+
+---
+
+# 0. PROJECT IDENTITY AND EXISTING TECHNOLOGY
+
+## 0.1 Project
+
+Project Name: EcoTrack
+
+Project Description:
+
+EcoTrack is an AI-powered E-Waste Collection and EPR Credit Management Platform connecting citizens, collection partners, authorized recyclers and administrators through a transparent, traceable and intelligent electronic waste management ecosystem.
+
+The platform manages:
+
+1. Citizen e-waste pickup requests.
+2. Multi-device collection details.
+3. Intelligent collection partner dispatch.
+4. Pickup and delivery logistics.
+5. Collection verification.
+6. Recycler intake and weight verification.
+7. Recycling batch management.
+8. Recovered material and residue tracking.
+9. EPR compliance and credit calculations.
+10. Immutable EPR credit ledger.
+11. Operational intelligence and analytics.
+12. End-to-end collection journey monitoring.
+
+## 0.2 Existing technology stack
+
+Preserve the existing technology:
+
+Frontend:
+- React.
+- Vite.
+- JavaScript and JSX.
+- Tailwind CSS / existing CSS architecture.
+- Lucide React icons.
+- React Router.
+
+Backend:
+- Node.js.
+- Express.js.
+- JavaScript ES modules.
+- REST APIs.
+- JWT authentication.
+- bcrypt.
+- Role-based authorization.
+
+Database:
+- Neon PostgreSQL.
+- PostgreSQL migrations.
+- Existing database services and query architecture.
+
+AI:
+- Google Gemini API.
+- Server-side API integration.
+- Structured JSON responses.
+- Central AI orchestrator.
+- Specialized AI agents.
+
+Deployment:
+- Google AI Studio development environment.
+- Render deployment.
+- Neon PostgreSQL production database.
+
+IMPORTANT:
+Use JavaScript and JSX only. Do not introduce TypeScript or TSX.
+
+Use the existing API architecture and same-origin `/api/v1` configuration.
+
+Do not expose Gemini API keys, database credentials, JWT secrets or other secrets in frontend code.
+
+---
+
+# 1. FIRST TASK — COMPLETE PROJECT AUDIT
+
+Before implementing anything, perform a comprehensive inspection of the existing codebase.
+
+Inspect:
+
+- Root package.json.
+- Backend package.json.
+- server.js.
+- Backend configuration.
+- Database connection.
+- Existing SQL migrations.
+- Authentication middleware.
+- Role-based authorization.
+- Existing API routes.
+- Existing controllers.
+- Existing services.
+- Existing React pages.
+- Existing dashboards.
+- Existing AI Assistant implementation.
+- Existing agent registry.
+- Existing Gemini integration.
+- Existing AI conversation storage.
+- Existing dispatch workflow.
+- Existing collection workflow.
+- Existing recycler workflow.
+- Existing recycling batch workflow.
+- Existing EPR ledger.
+- Existing recovery authorization workflow.
+- Existing tests.
+
+Produce an internal architecture inventory before modifying files.
+
+## 1.1 Existing features that must be preserved
+
+The application already has the following major features:
+
+### Authentication and roles
+
+- CITIZEN.
+- COLLECTION_PARTNER.
+- RECYCLER.
+- ADMIN.
+
+Public registration must continue to create CITIZEN accounts only.
+
+Admin registration must never be publicly available.
+
+### Citizen features
+
+- Registration and login.
+- Pickup requests.
+- Multi-device tag input.
+- Device quantities.
+- Pickup address.
+- Preferred pickup date.
+- Estimated weight.
+- Pickup tracking.
+- Notifications.
+- Request history.
+
+### Collection Partner features
+
+- Partner profile.
+- Availability.
+- GPS coordinates.
+- Service area.
+- Service radius.
+- Active job capacity.
+- Assignment acceptance.
+- Assignment rejection.
+- Pickup confirmation.
+- Collected weight.
+- Proof photo.
+- Recycler delivery.
+- Handover reference.
+- Delivery history.
+
+### Recycler features
+
+- Recycler profile.
+- Incoming deliveries.
+- Independent received-weight verification.
+- Discrepancy reporting.
+- Recycling batch creation.
+- Recovered material recording.
+- Residue recording.
+- Batch completion.
+
+### Admin features
+
+- Overview dashboard.
+- User and role management.
+- Pickup assignment.
+- Logistics Monitor.
+- Collection verification.
+- Recycling batch review.
+- Batch recovery authorization.
+- EPR ledger.
+- Administrative audit history.
+
+### Existing database and business safeguards
+
+Preserve:
+
+- Existing PostgreSQL schema.
+- Existing migrations.
+- Existing foreign keys.
+- Existing database constraints.
+- Existing transaction boundaries.
+- Existing audit history.
+- Existing EPR ledger immutability.
+- Existing batch recovery lineage.
+- Existing authorization restrictions.
+
+Never delete or rewrite historical business records to make an AI feature work.
+
+---
+
+# 2. MASTER AI ARCHITECTURE
+
+Implement a centralized multi-agent AI architecture.
+
+There must be one central orchestrator and seven specialized domain agents, plus the General Assistant.
+
+## 2.1 Complete agent registry
+
+The ecosystem must contain:
+
+1. EcoTrack General Assistant.
+2. Validation Agent.
+3. Intelligent Dispatch Agent.
+4. Verification Agent.
+5. Recycling Agent.
+6. EPR Compliance Agent.
+7. Intelligence Agent.
+8. Live Logistics Agent.
+
+The seven specialized domain agents are agents 2–8. The General Assistant is the conversational entry point.
+
+## 2.2 Architecture
+
+Use this logical architecture:
+
+User Interface
+↓
+Authentication and Role Authorization
+↓
+AI API Controller
+↓
+Central AI Orchestrator
+↓
+Intent Classification and Role Validation
+↓
+Agent Registry and Routing
+↓
+Relevant Context Provider
+↓
+Deterministic Business Rule Engine
+↓
+Gemini Advisory Reasoning
+↓
+Structured Response Validation
+↓
+Response Normalization
+↓
+Conversation History
+↓
+Frontend Rendering
+
+## 2.3 Central orchestrator responsibilities
+
+The orchestrator must:
+
+- Receive user questions.
+- Identify the user's intent.
+- Identify the authenticated role.
+- Select the appropriate agent.
+- Validate whether that role may access the requested information.
+- Load only authorized context.
+- Invoke the selected agent.
+- Apply deterministic business checks.
+- Validate the agent response.
+- Return structured JSON.
+- Record conversation history.
+- Handle timeouts and provider errors.
+- Avoid exposing sensitive internal information.
+
+Implement confidence-aware routing.
+
+If the orchestrator cannot confidently determine the intended agent, route to the General Assistant or request clarification.
+
+Never allow Gemini to independently decide authorization.
+
+## 2.4 Agent execution modes
+
+Use three execution categories:
+
+1. Deterministic evaluation.
+2. AI-assisted advisory reasoning.
+3. Authorized human-confirmed business action.
+
+The first two may be performed by AI services.
+
+The third must always go through existing authenticated backend business APIs.
+
+No agent may directly execute arbitrary SQL or bypass business services.
+
+---
+
+# 3. GEMINI INTEGRATION AND PROVIDER MANAGEMENT
+
+Implement a robust Gemini provider integration.
+
+Requirements:
+
+- Read GEMINI_API_KEY only from server-side secrets.
+- Read GEMINI_MODEL as a model identifier, never an API key.
+- Validate configuration during startup or provider initialization.
+- Support configurable model names.
+- Handle invalid model names.
+- Handle invalid API credentials.
+- Handle rate limits.
+- Handle quota exhaustion.
+- Handle network failures.
+- Handle request timeouts.
+- Handle malformed JSON.
+- Handle provider errors gracefully.
+
+Never print secrets in logs or error messages.
+
+Do not silently replace a requested model with a different model without reporting the fallback.
+
+Provide a clear AI provider status indicator in the UI.
+
+If Gemini is unavailable, deterministic functionality must continue wherever possible.
+
+AI failure must never break pickup creation, dispatch, collection, verification, recycling or EPR business operations.
+
+Use a consistent normalized AI response structure:
+
+- success.
+- agentId.
+- agentName.
+- model.
+- status.
+- confidence.
+- advisory.
+- summary.
+- findings.
+- warnings.
+- recommendations.
+- followUpQuestions.
+- executionTimeMs.
+
+Adapt this structure to the existing application without breaking existing API contracts.
+
+---
+
+# 4. PHASE 1 — AI FOUNDATION AND GENERAL ASSISTANT
+
+STATUS: Existing implementation must be audited and strengthened.
+
+## 4.1 General Assistant
+
+Build a role-aware General Assistant.
+
+Capabilities:
+
+- Explain EcoTrack.
+- Explain the four user roles.
+- Explain pickup workflows.
+- Explain partner dispatch.
+- Explain recycler delivery.
+- Explain batch recovery.
+- Explain EPR credits.
+- Explain the seven specialized AI agents.
+- Guide users through existing dashboard operations.
+- Answer general e-waste workflow questions.
+- Suggest the appropriate specialized agent.
+
+## 4.2 Role-aware responses
+
+CITIZEN:
+- Explain how to create pickup requests.
+- Explain pickup status.
+- Explain collection milestones.
+- Explain how to correct pickup information.
+
+COLLECTION_PARTNER:
+- Explain assignments.
+- Explain acceptance and rejection.
+- Explain pickup confirmation.
+- Explain recycler handover.
+
+RECYCLER:
+- Explain delivery verification.
+- Explain received-weight recording.
+- Explain recycling batches.
+- Explain recovered and residue material.
+
+ADMIN:
+- Explain user management.
+- Explain dispatch.
+- Explain collection verification.
+- Explain batch reviews.
+- Explain batch recovery.
+- Explain EPR ledger.
+
+## 4.3 Conversation history
+
+Persist conversation history in PostgreSQL using the existing database architecture.
+
+Store:
+
+- Authenticated user.
+- Agent ID.
+- User question.
+- AI response.
+- Model.
+- Status.
+- Execution duration.
+- Timestamp.
+
+Enforce ownership.
+
+A user must never read another user's private conversation history unless a specifically authorized administrative feature permits it.
+
+Implement pagination and sensible retention limits.
+
+## 4.4 Phase 1 completion criteria
+
+- General Assistant works for all four roles.
+- AI routing works.
+- Conversation history persists.
+- Provider errors are handled.
+- Sensitive data is protected.
+- Existing AI functionality is preserved.
+
+---
+
+# 5. PHASE 2 — VALIDATION AGENT AND INTELLIGENT DISPATCH AGENT
+
+STATUS: Existing implementation is operational. Audit and correct remaining data consistency issues.
+
+## 5.1 Validation Agent
+
+Purpose:
+
+Evaluate pickup requests before submission and inspect existing pickup requests.
+
+Capabilities:
+
+- Structured device validation.
+- Legacy device summary parsing.
+- Device quantity validation.
+- Duplicate device detection.
+- Missing device information detection.
+- Address validation.
+- Preferred pickup date validation.
+- Estimated weight plausibility.
+- E-waste category validation.
+- Duplicate active pickup detection.
+- Service-area completeness.
+- GPS availability.
+- Dispatch readiness analysis.
+
+## 5.2 Multi-device validation
+
+Support:
+
+[
+  {"name":"Laptop","quantity":2},
+  {"name":"Adapter","quantity":1},
+  {"name":"Monitor","quantity":1}
+]
+
+Preserve compatibility with legacy items_summary records.
+
+Display:
+
+- Device names.
+- Quantities.
+- Total devices.
+- Total units.
+- Structured summary.
+- Validation errors.
+
+Never display undefined or null as text.
+
+## 5.3 Validation assessment
+
+Return:
+
+- VALID.
+- NEEDS_ATTENTION.
+- INVALID.
+
+Also return:
+
+- Advisory score.
+- Confidence level.
+- Passed checks.
+- Warnings.
+- Errors.
+- Missing information.
+- Recommended corrections.
+- Operational explanation.
+
+An AI score must never be represented as an official approval or rejection.
+
+The agent must not create, approve, reject or modify pickup requests.
+
+## 5.4 Critical service-area data consistency
+
+Investigate and resolve the observed discrepancy between draft validation and actual pickup data.
+
+Previously, a draft was evaluated with service area LPU, but an actual pickup request showed service area Not Specified.
+
+Trace the entire flow:
+
+Citizen form
+→ Pickup API
+→ Backend validation
+→ PostgreSQL
+→ Pickup API response
+→ Dispatch context provider.
+
+Ensure valid service-area information is actually persisted during real pickup submission.
+
+Do not confuse draft-only information with submitted records.
+
+## 5.5 Intelligent Dispatch Agent
+
+Purpose:
+
+Evaluate collection partner eligibility and provide intelligent advisory recommendations.
+
+Inspect:
+
+- Partner active status.
+- Availability.
+- GPS coordinates.
+- Service area.
+- Service radius.
+- Active jobs.
+- Maximum active job capacity.
+- Previous rejected assignments.
+- Timed-out assignments.
+- Pickup GPS.
+- Pickup service area.
+
+## 5.6 Dispatch matching
+
+Primary matching:
+
+Haversine distance and service-radius eligibility.
+
+Fallback:
+
+Service-area matching when GPS coordinates are unavailable and valid service-area data exists.
+
+Evaluate partner workload and capacity.
+
+Provide:
+
+- Recommended partner.
+- Alternative eligible partners.
+- Ineligible partners.
+- Distance where calculable.
+- Availability.
+- Active workload.
+- Maximum capacity.
+- Eligibility reasons.
+- Missing location information.
+- Confidence level.
+
+If no partner is eligible, return NO_ELIGIBLE_PARTNER.
+
+Never invent a partner.
+
+Never invent coordinates or distance.
+
+Never claim a recommendation is an actual assignment.
+
+## 5.7 Stage 9 preservation
+
+The existing deterministic Stage 9 dispatch engine remains authoritative.
+
+The AI Dispatch Agent must not create, reject, modify or override assignments.
+
+It must only provide advisory recommendations based on authorized real database data.
+
+## 5.8 Phase 2 completion criteria
+
+- Real submitted pickup information is persisted.
+- Service-area fallback works.
+- Partner profiles contain usable service-area information.
+- Validation Agent works.
+- Dispatch Agent works.
+- Stage 9 remains authoritative.
+- Actual data is used instead of fabricated data.
+
+---
+
+# 6. PHASE 3 — VERIFICATION AGENT
+
+STATUS: Implement fully.
+
+Agent Name: EcoTrack Verification Agent.
+
+Purpose:
+
+Independently analyze collection and recycler delivery evidence to identify discrepancies and prepare reliable verification guidance.
+
+## 6.1 Collection verification
+
+Analyze:
+
+- Original estimated weight.
+- Partner-reported collected weight.
+- Device quantities.
+- Collection evidence.
+- Proof photo availability.
+- Pickup status.
+- Collection timestamps.
+- Partner identity.
+- Assignment history.
+- Existing verification state.
+
+Detect:
+
+- Missing proof.
+- Unusually large weight differences.
+- Missing device details.
+- Invalid or incomplete records.
+- Duplicate collection evidence.
+- Suspiciously inconsistent timestamps.
+- Unusual weight-to-device ratios.
+
+## 6.2 Recycler delivery verification
+
+Analyze:
+
+- Partner collected weight.
+- Delivered weight.
+- Recycler independently received weight.
+- Handover reference.
+- Delivery evidence.
+- Delivery timestamp.
+- Recycler identity.
+- Collection record.
+- Discrepancy information.
+
+Calculate:
+
+Weight Difference = Delivered Weight - Collected Weight.
+
+Percentage Difference:
+
+(Absolute Weight Difference / Collected Weight) × 100.
+
+Handle zero and invalid weights safely.
+
+## 6.3 Verification assessment
+
+Return:
+
+- Verification readiness.
+- Risk level.
+- Passed checks.
+- Warnings.
+- Discrepancies.
+- Missing evidence.
+- Recommended action.
+- Explanation.
+
+Possible advisory outcomes:
+
+- READY_FOR_HUMAN_REVIEW.
+- NEEDS_MORE_EVIDENCE.
+- DISCREPANCY_DETECTED.
+- HIGH_RISK.
+
+## 6.4 Role-based interface
+
+Collection Partner:
+- See missing evidence.
+- See pickup verification requirements.
+
+Recycler:
+- See delivery discrepancy analysis.
+- See intake verification checklist.
+
+Admin:
+- See detailed verification analysis.
+- Compare collected and received weights.
+- See evidence and audit information.
+- Receive recommendations for manual verification.
+
+## 6.5 Safety
+
+The Verification Agent must not independently approve or reject collection records.
+
+Existing Admin verification endpoints remain authoritative.
+
+A recommendation cannot substitute for human verification.
+
+---
+
+# 7. PHASE 4 — RECYCLING AGENT
+
+STATUS: Implement fully.
+
+Agent Name: EcoTrack Recycling Agent.
+
+Purpose:
+
+Assist recyclers and administrators in analyzing recycling batches, recovered material, residue, processing data and batch recovery eligibility.
+
+## 7.1 Batch analysis
+
+Analyze:
+
+- Batch code.
+- Recycler identity.
+- Input weight.
+- Recovered material weight.
+- Residue weight.
+- Processing date.
+- Linked collection records.
+- Verified collection records.
+- Batch status.
+- Existing review status.
+
+## 7.2 Material balance validation
+
+Calculate:
+
+Total Input Weight = Recovered Weight + Residue Weight + Other Documented Losses.
+
+Where other documented losses are not supported by the existing business model, require recovered weight plus residue weight to equal input weight within a defined measurement tolerance.
+
+Never invent unrecorded losses.
+
+Validate:
+
+- Nonnegative weights.
+- Recovered weight not exceeding input.
+- Residue weight not exceeding input.
+- Material balance.
+- Missing values.
+- Inconsistent batch records.
+
+## 7.3 Recycling efficiency
+
+Calculate:
+
+Recycling Recovery Percentage = (Recovered Weight / Input Weight) × 100.
+
+Residue Percentage = (Residue Weight / Input Weight) × 100.
+
+Handle zero input weight safely.
+
+Show the calculations and source values.
+
+## 7.4 Batch recovery analysis
+
+Integrate with the existing Admin-Authorized Recycling Batch Recovery workflow.
+
+Analyze:
+
+- Original batch status.
+- Rejection reason.
+- Original reviewer.
+- Existing recovery authorization.
+- Replacement batch lineage.
+- Linked verified collection records.
+- Existing EPR ledger entries.
+- Processing state.
+- Recovery eligibility.
+
+Respect all existing recovery rules.
+
+The original rejected batch must remain immutable.
+
+Do not duplicate collection record allocations.
+
+Do not bypass recovery authorization.
+
+Do not issue duplicate EPR credits.
+
+## 7.5 Interface
+
+Recycler:
+- Batch analysis.
+- Material balance.
+- Recovery efficiency.
+- Missing processing information.
+- Recommended corrections.
+
+Admin:
+- Batch quality analysis.
+- Rejection reason analysis.
+- Recovery eligibility guidance.
+- Historical batch comparisons.
+
+## 7.6 Safety
+
+The Recycling Agent cannot:
+
+- Approve batches.
+- Reject batches.
+- Change batch weights.
+- Create replacement batches.
+- Authorize recovery.
+- Issue EPR credits.
+
+All business actions must use existing authorized APIs.
+
+---
+
+# 8. PHASE 5 — EPR COMPLIANCE AGENT
+
+STATUS: Implement fully.
+
+Agent Name: EcoTrack EPR Compliance Agent.
+
+Purpose:
+
+Provide transparent, auditable advisory analysis of verified recycling records and EPR credit eligibility.
+
+## 8.1 EPR data analysis
+
+Analyze:
+
+- Verified recycling batches.
+- Verified collection records.
+- Recycler information.
+- Input material weight.
+- Recovered material.
+- Residue.
+- Existing credit entries.
+- Ledger balances.
+- Adjustments.
+- Reversals.
+- Recovery lineage.
+
+Use the application's existing EPR calculation rules.
+
+Do not invent a regulatory conversion factor.
+
+Do not silently introduce a new credit formula.
+
+If the current implementation does not define a required conversion rule, identify the gap and request an explicit business rule.
+
+## 8.2 EPR eligibility assessment
+
+Check:
+
+- Batch completed.
+- Admin verification completed.
+- Required collection records verified.
+- No existing conflicting credit entries.
+- No duplicate issuance.
+- No rejected original batch being used incorrectly.
+- Recovery authorization requirements satisfied.
+- Recycler ownership valid.
+
+## 8.3 Ledger reconciliation
+
+Compare:
+
+- Batch-level eligible quantity.
+- Previously issued credits.
+- Adjustments.
+- Reversals.
+- Remaining eligible quantity.
+- Ledger balance.
+
+Identify inconsistencies.
+
+Generate a structured compliance report.
+
+## 8.4 Compliance output
+
+Return:
+
+- Eligible batches.
+- Ineligible batches.
+- Missing prerequisites.
+- Potential duplicate issuance.
+- Ledger discrepancies.
+- Compliance warnings.
+- Audit findings.
+- Recommended administrative action.
+
+## 8.5 Safety
+
+The EPR Compliance Agent must never:
+
+- Issue credits.
+- Edit ledger balances.
+- Delete ledger entries.
+- Reverse transactions.
+- Modify immutable ledger records.
+
+Existing authorized EPR issuance APIs remain the only route for business actions.
+
+Preserve all EPR ledger immutability triggers.
+
+---
+
+# 9. PHASE 6 — INTELLIGENCE AGENT
+
+STATUS: Implement fully.
+
+Agent Name: EcoTrack Intelligence Agent.
+
+Purpose:
+
+Provide management-level operational intelligence using real EcoTrack database information.
+
+## 9.1 Analytics
+
+Analyze:
+
+- Total pickup requests.
+- Completed pickups.
+- Pending pickups.
+- Unassigned requests.
+- Collection partner performance.
+- Recycler performance.
+- Average collection time.
+- Average delivery time.
+- Average collected weight.
+- Average received weight.
+- Recycling recovery percentage.
+- Residue percentage.
+- Batch completion rates.
+- EPR credits issued.
+- Rejected batches.
+- Recovery authorization activity.
+
+Use actual database aggregates.
+
+Never generate fake business metrics.
+
+## 9.2 Operational performance
+
+Identify:
+
+- High workload partners.
+- Low workload partners.
+- Delayed assignments.
+- Repeated rejected assignments.
+- Delivery delays.
+- Weight discrepancies.
+- Recycler processing bottlenecks.
+- Regions with insufficient service coverage.
+- High residue rates.
+- Unusual operational trends.
+
+## 9.3 Forecasting and trends
+
+Provide advisory insights based on historical data.
+
+Where enough historical data exists:
+
+- Pickup demand trends.
+- Regional collection demand.
+- Partner capacity utilization.
+- Recycling throughput trends.
+- Expected workload.
+
+Clearly identify estimates as estimates.
+
+Do not present unsupported forecasts as actual facts.
+
+Do not fabricate future outcomes.
+
+## 9.4 Admin dashboard
+
+Create an Intelligence Center containing:
+
+- KPI cards.
+- Operational trend charts.
+- Partner workload analysis.
+- Recycling performance charts.
+- EPR summary.
+- Risk alerts.
+- AI-generated insights.
+- Recommended management actions.
+
+Use existing Chart.js or other existing chart architecture if present; do not introduce unnecessary dependencies.
+
+## 9.5 Safety
+
+The Intelligence Agent is read-only.
+
+It must not alter operational records or financial data.
+
+---
+
+# 10. PHASE 7 — LIVE LOGISTICS AGENT
+
+STATUS: Implement fully with two clearly separated modes.
+
+Agent Name: EcoTrack Live Logistics Agent.
+
+Purpose:
+
+Track the entire pickup-to-recycler journey, monitor milestones, identify delays and provide intelligent logistics guidance.
+
+This phase is especially important for the project demonstration.
+
+The platform must support real GPS tracking when available and a clearly labelled Simulation Mode for demonstrations.
+
+Never misrepresent simulated GPS as real GPS.
+
+## 10.1 Complete logistics lifecycle
+
+Support the existing lifecycle and map it consistently:
+
+1. Pickup request created.
+2. Partner automatically assigned.
+3. Partner accepts assignment.
+4. Partner starts journey to citizen.
+5. Partner approaches pickup location.
+6. Partner confirms arrival.
+7. Partner starts pickup.
+8. Partner marks collection complete.
+9. Partner starts recycler delivery.
+10. Partner approaches recycler.
+11. Partner confirms arrival at recycler.
+12. Partner hands over collected material.
+13. Recycler receives delivery.
+14. Recycler independently verifies received weight.
+15. Collection proceeds to recycling verification.
+
+Use existing status names and transitions where possible.
+
+Do not invent conflicting lifecycle statuses.
+
+## 10.2 Manual milestone confirmation
+
+A collection partner must have an explicit manual option to confirm arrival.
+
+Add the following actions where valid in the existing workflow:
+
+- Start Journey.
+- Confirm Arrived at Pickup.
+- Start Pickup.
+- Mark Collection Complete.
+- Start Journey to Recycler.
+- Confirm Arrived at Recycler.
+- Confirm Handover.
+- View Delivery History.
+
+Every action must:
+
+- Require authenticated partner access.
+- Verify assignment ownership.
+- Validate the current lifecycle status.
+- Use the backend service.
+- Persist an auditable event.
+- Include server-generated timestamp.
+- Prevent invalid duplicate transitions.
+
+Manual arrival confirmation must be visibly labelled:
+
+"Manually Confirmed Arrival"
+
+It must never claim that GPS independently verified arrival.
+
+## 10.3 Real GPS Mode
+
+Where device/browser geolocation is available and the user grants permission:
+
+- Request location permission.
+- Read current GPS coordinates.
+- Update partner location while journey tracking is active.
+- Persist authorized location updates.
+- Display partner location on the map.
+- Calculate distance to destination.
+- Estimate arrival time only when enough valid information exists.
+- Display last location update time.
+- Display GPS accuracy when available.
+
+Never request or track location without appropriate user permission.
+
+Provide an explicit Start Tracking and Stop Tracking control.
+
+Do not claim reliable background tracking when the browser cannot provide it.
+
+## 10.4 Simulation Mode
+
+Create a complete logistics demonstration mode.
+
+This is required so the application can demonstrate end-to-end journey functionality without an actual moving vehicle.
+
+The simulation must be clearly labelled:
+
+SIMULATION MODE — NOT REAL GPS.
+
+Provide an Admin-controlled demo setup using an existing eligible pickup request.
+
+Allow the administrator to select:
+
+- Pickup request.
+- Collection partner.
+- Recycler facility.
+- Journey scenario.
+
+Create a simulated route using valid configured location data or clearly marked demonstration coordinates.
+
+Do not overwrite actual partner GPS or pickup records with fake coordinates.
+
+## 10.5 Simulated journey
+
+Provide a controlled journey simulation:
+
+1. Start simulated journey.
+2. Show partner marker moving toward citizen.
+3. Show route progress.
+4. Simulate approaching pickup.
+5. Display arrival notification.
+6. Allow manual Confirm Arrived at Pickup.
+7. Start pickup.
+8. Mark collection complete.
+9. Begin recycler delivery.
+10. Move marker along the recycler route.
+11. Simulate recycler arrival.
+12. Allow manual Confirm Arrived at Recycler.
+13. Confirm delivery handover.
+14. Show delivery awaiting recycler verification.
+
+Simulation should support:
+
+- Start.
+- Pause.
+- Resume.
+- Reset.
+- Speed control.
+- Manual next milestone.
+- Automatic progression.
+
+Avoid arbitrary timers that make a demonstration difficult to control.
+
+Allow the presenter to advance the journey manually.
+
+Persist simulation events separately from real operational events or mark every event unmistakably as simulated.
+
+Do not accidentally create real pickup completion, real collection verification or EPR credits from simulated events.
+
+## 10.6 Geofencing
+
+When valid real or simulated coordinates are available:
+
+- Define pickup geofence.
+- Define recycler geofence.
+- Detect entry into the geofence.
+- Record geofence arrival event.
+- Display distance to destination.
+
+Manual arrival and geofence arrival must be separate event types.
+
+## 10.7 Live Logistics Agent intelligence
+
+Analyze:
+
+- Assignment acceptance time.
+- Journey start time.
+- Pickup arrival time.
+- Collection completion time.
+- Recycler departure time.
+- Recycler arrival time.
+- Handover time.
+- Estimated and actual travel duration.
+- GPS availability.
+- Delays.
+- Missing milestones.
+- Route deviation where reliable route data exists.
+
+Generate:
+
+- ETA advisory.
+- Delay warnings.
+- SLA risk.
+- Missing milestone warnings.
+- Journey completion summaries.
+- Partner operational guidance.
+
+Do not invent routes, distances or traffic information.
+
+## 10.8 Logistics notifications
+
+Integrate with existing in-app notifications.
+
+Citizen:
+- Partner assigned.
+- Partner accepted.
+- Partner started journey.
+- Partner arrived.
+- Collection completed.
+- Delivery completed.
+- Recycler verification updated.
+
+Collection Partner:
+- New assignment.
+- Acceptance deadline.
+- Pickup reminders.
+- Journey reminders.
+- Delivery reminders.
+
+Recycler:
+- Incoming delivery.
+- Partner arrival.
+- Handover completed.
+- Verification required.
+
+Admin:
+- Unassigned requests.
+- Assignment timeouts.
+- Delayed journeys.
+- Failed deliveries.
+- Missing milestones.
+
+Clearly identify simulated notifications during demonstrations.
+
+---
+
+# 11. MASTER DATABASE ARCHITECTURE
+
+Inspect existing database tables before introducing new ones.
+
+Reuse existing entities wherever possible.
+
+Potential logical entities include:
+
+- ai_agents.
+- ai_conversations.
+- ai_messages.
+- ai_execution_logs.
+- ai_agent_insights.
+- verification_assessments.
+- recycling_analysis_records.
+- epr_compliance_reports.
+- logistics_journeys.
+- logistics_journey_events.
+- logistics_location_updates.
+- logistics_simulations.
+- logistics_geofence_events.
+
+These are conceptual entities, not mandatory table names.
+
+Do not create duplicate tables when equivalent existing functionality exists.
+
+## 11.1 Migration standards
+
+Every new migration must:
+
+- Be numbered sequentially.
+- Be idempotent where appropriate.
+- Preserve existing records.
+- Use valid foreign keys.
+- Include suitable indexes.
+- Include check constraints.
+- Support safe rollback where practical.
+- Avoid dropping existing columns.
+- Avoid rewriting historical records.
+- Be tested against PostgreSQL.
+
+Never assume a migration succeeded without verifying it.
+
+## 11.2 Data integrity
+
+Preserve:
+
+- Unique constraints.
+- Foreign keys.
+- Transaction safety.
+- Row locking for critical operations.
+- Duplicate prevention.
+- Ownership restrictions.
+- Audit trails.
+- EPR immutability.
+
+Use database transactions for multi-step critical operations.
+
+---
+
+# 12. SECURITY AND AI SAFETY BOUNDARIES
+
+Security is mandatory across all phases.
+
+## 12.1 AI agents cannot directly perform privileged business actions
+
+AI must never directly:
+
+- Assign partners.
+- Change pickup statuses.
+- Approve collections.
+- Reject collections.
+- Verify recycler deliveries.
+- Complete recycling batches.
+- Reject recycling batches.
+- Authorize batch recovery.
+- Issue EPR credits.
+- Change user roles.
+- Modify audit logs.
+
+AI can analyze, explain, recommend and prepare structured advisory information.
+
+Actual actions must go through existing authorized backend APIs.
+
+## 12.2 RBAC
+
+Enforce permissions server-side.
+
+CITIZEN:
+Only their own records and permitted AI tools.
+
+COLLECTION_PARTNER:
+Only assigned jobs and their own profile/location data.
+
+RECYCLER:
+Only their own facility records and assigned deliveries.
+
+ADMIN:
+Authorized cross-platform administrative visibility.
+
+Prevent IDOR and unauthorized data access.
+
+## 12.3 Auditability
+
+Record:
+
+- User.
+- Role.
+- Agent.
+- Requested action.
+- Advisory result.
+- Actual human action where applicable.
+- Timestamp.
+- Source mode: REAL, MANUAL or SIMULATED.
+
+Never allow AI to rewrite an audit trail.
+
+---
+
+# 13. COMPLETE AI ASSISTANT UI/UX REDESIGN
+
+Build one consistent AI workspace integrated with the existing dashboards.
+
+Maintain EcoTrack's blue-green visual identity.
+
+The UI must look like a professional enterprise SaaS product.
+
+## 13.1 Intelligence Center
+
+Create a unified AI workspace containing:
+
+- EcoTrack Intelligence Center header.
+- AI provider status.
+- Current model.
+- Active agent count.
+- Planned agent count.
+- Operational metrics.
+- Agent navigation.
+- Ask AI.
+- Agent tools.
+- Agent catalog.
+- Conversation history.
+
+## 13.2 Agent cards
+
+Every agent card must show:
+
+- Icon.
+- Name.
+- Description.
+- Phase.
+- Operational status.
+- Capabilities.
+- Allowed roles.
+- Action.
+
+Never label an unimplemented agent as Operational.
+
+## 13.3 Agent workspaces
+
+Every agent must have a focused workspace.
+
+Do not place all forms on one enormous page.
+
+Use tabs, cards, filters and responsive layouts.
+
+## 13.4 AI response design
+
+Responses should include:
+
+- Clear summary.
+- Structured findings.
+- Evidence.
+- Warnings.
+- Recommendations.
+- Confidence.
+- Advisory disclaimer.
+- Follow-up questions.
+
+Use appropriate badges and charts.
+
+Avoid rendering raw JSON to end users.
+
+## 13.5 Responsive design
+
+Support:
+
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile.
+
+No overlapping elements.
+
+No horizontal overflow.
+
+No clipped text.
+
+No inaccessible controls.
+
+## 13.6 Theme
+
+Preserve global Light/Dark Mode.
+
+Both modes must have:
+
+- Readable contrast.
+- Consistent backgrounds.
+- Clear status colors.
+- Consistent inputs.
+- Proper hover/focus states.
+
+---
+
+# 14. ROLE-SPECIFIC AGENT ACCESS
+
+Implement a clear agent access matrix.
+
+GENERAL ASSISTANT:
+All authenticated roles, with role-aware context.
+
+VALIDATION AGENT:
+CITIZEN and ADMIN.
+
+INTELLIGENT DISPATCH AGENT:
+ADMIN and authorized COLLECTION_PARTNER guidance as appropriate.
+
+VERIFICATION AGENT:
+COLLECTION_PARTNER, RECYCLER and ADMIN, each with scoped data.
+
+RECYCLING AGENT:
+RECYCLER and ADMIN.
+
+EPR COMPLIANCE AGENT:
+RECYCLER advisory access where appropriate and ADMIN compliance access.
+
+INTELLIGENCE AGENT:
+ADMIN only.
+
+LIVE LOGISTICS AGENT:
+CITIZEN, COLLECTION_PARTNER, RECYCLER and ADMIN with role-specific journey visibility.
+
+This matrix must be enforced by the backend.
+
+---
+
+# 15. API ARCHITECTURE
+
+Follow the existing `/api/v1` conventions.
+
+Organize APIs by domain.
+
+Potential logical groups:
+
+/api/v1/ai/orchestrator
+/api/v1/ai/agents
+/api/v1/ai/conversations
+/api/v1/ai/validation
+/api/v1/ai/dispatch
+/api/v1/ai/verification
+/api/v1/ai/recycling
+/api/v1/ai/epr-compliance
+/api/v1/ai/intelligence
+/api/v1/ai/logistics
+
+/api/v1/logistics/journeys
+/api/v1/logistics/events
+/api/v1/logistics/location
+/api/v1/logistics/simulations
+
+These are suggested structures. Reuse existing routes where suitable.
+
+Every endpoint must have:
+
+- Authentication.
+- RBAC.
+- Input validation.
+- Ownership checks.
+- Consistent response structure.
+- Error handling.
+- Audit logging where appropriate.
+
+Do not create duplicate routes with conflicting behavior.
+
+---
+
+# 16. TESTING AND QUALITY ASSURANCE
+
+Testing is mandatory.
+
+Do not merely report that tests pass.
+
+Actually execute the available tests and report their output.
+
+## 16.1 Existing regression tests
+
+Run:
+
+node --test backend/tests/*.test.js
+
+Run:
+
+npm run lint
+
+Run:
+
+npm run build
+
+Preserve all existing tests.
+
+Do not weaken assertions just to make tests pass.
+
+## 16.2 Agent-specific tests
+
+Phase 1:
+- Role-aware routing.
+- General Assistant.
+- Conversation history.
+- Provider errors.
+
+Phase 2:
+- Structured device validation.
+- Legacy data compatibility.
+- Service-area persistence.
+- GPS fallback.
+- Dispatch eligibility.
+- Workload limits.
+
+Phase 3:
+- Collection evidence.
+- Weight discrepancies.
+- Delivery evidence.
+- Unauthorized verification prevention.
+
+Phase 4:
+- Material balance.
+- Recovery analysis.
+- Rejected batch immutability.
+- Duplicate allocation prevention.
+
+Phase 5:
+- EPR eligibility.
+- Duplicate credit prevention.
+- Ledger immutability.
+- Recovery lineage.
+
+Phase 6:
+- Accurate database aggregates.
+- Empty-data handling.
+- Role restrictions.
+- Trend calculations.
+
+Phase 7:
+- Manual arrival confirmation.
+- GPS permission.
+- Location ownership.
+- Journey lifecycle.
+- Simulation isolation.
+- Geofence events.
+- Duplicate milestone prevention.
+- Simulation reset.
+
+## 16.3 Manual end-to-end test
+
+Create a documented end-to-end demonstration procedure:
+
+1. Log in as Citizen.
+2. Create a multi-device pickup.
+3. Run Validation Agent.
+4. Submit the pickup.
+5. Log in as Admin.
+6. Analyze dispatch.
+7. Confirm Stage 9 automatic assignment independently.
+8. Log in as Collection Partner.
+9. Accept assignment.
+10. Start journey.
+11. Use manual arrival confirmation or simulation.
+12. Complete pickup.
+13. Record collected weight and proof.
+14. Start recycler delivery.
+15. Confirm recycler arrival.
+16. Confirm handover.
+17. Log in as Recycler.
+18. Verify received weight.
+19. Run Verification Agent.
+20. Create recycling batch.
+21. Run Recycling Agent.
+22. Complete batch.
+23. Log in as Admin.
+24. Verify batch.
+25. Run EPR Compliance Agent.
+26. Issue EPR credits through the existing authorized process.
+27. Run Intelligence Agent.
+28. Review final logistics and EPR history.
+
+Never create real EPR credits from a simulated journey.
+
+---
+
+# 17. IMPLEMENTATION STRATEGY
+
+This instruction authorizes implementation across all seven phases.
+
+However, implementation must be performed in controlled sequential stages.
+
+Do not attempt to rewrite the entire project in one uncontrolled operation.
+
+## Stage A — Audit and stabilization
+
+- Inspect all existing code.
+- Identify implemented functionality.
+- Identify missing functionality.
+- Identify inconsistencies.
+- Resolve existing Phase 2 service-area and dispatch data issues.
+- Verify current tests.
+
+## Stage B — Complete Phase 1 and Phase 2
+
+- Strengthen existing foundation.
+- Fix provider configuration.
+- Verify Validation Agent.
+- Verify Dispatch Agent.
+- Fix data persistence.
+- Preserve Stage 9.
+
+Do not rebuild functioning components unnecessarily.
+
+## Stage C — Implement Phase 3
+
+Complete Verification Agent and test its real data integration.
+
+## Stage D — Implement Phase 4
+
+Complete Recycling Agent and test batch integrity.
+
+## Stage E — Implement Phase 5
+
+Complete EPR Compliance Agent and test ledger safeguards.
+
+## Stage F — Implement Phase 6
+
+Complete Intelligence Agent and test real analytics.
+
+## Stage G — Implement Phase 7
+
+Complete Live Logistics Agent, manual milestone confirmation, GPS mode and Simulation Mode.
+
+## Stage H — Integration
+
+Connect every operational agent to the central orchestrator.
+
+Ensure role-aware access, shared context and consistent response formats.
+
+## Stage I — Final UI/UX
+
+Complete the unified Intelligence Center and role-specific agent workspaces.
+
+## Stage J — Quality assurance
+
+Run all regression tests, agent-specific tests, lint and production build.
+
+Fix all genuine regressions.
+
+---
+
+# 18. IMPLEMENTATION RULES
+
+1. Inspect before editing.
+2. Reuse existing services.
+3. Reuse existing components.
+4. Reuse existing database entities.
+5. Avoid unnecessary migrations.
+6. Avoid duplicate business logic.
+7. Avoid mock operational data.
+8. Never invent successful test results.
+9. Never expose secrets.
+10. Never weaken RBAC.
+11. Never bypass existing workflows.
+12. Never modify EPR immutability.
+13. Never overwrite historical records.
+14. Never claim simulated GPS is real GPS.
+15. Never label planned agents operational.
+16. Never allow an AI advisory to become a business action automatically.
+17. Preserve all existing dashboards.
+18. Preserve Light/Dark Mode.
+19. Preserve JavaScript and JSX.
+20. Keep the application deployable on Render.
+
+If a required feature cannot be safely implemented because an existing business rule or data field is missing, document the blocker instead of guessing.
+
+Do not fabricate a conversion formula, regulatory rule, distance, GPS coordinate or business status.
+
+---
+
+# 19. FINAL ACCEPTANCE CRITERIA
+
+The project is considered fully implemented only when all of the following are satisfied:
+
+### AI architecture
+- Central orchestrator works.
+- All eight agents are registered.
+- All seven specialized agents are operational.
+- Role-aware routing works.
+- Gemini integration works.
+- Conversation history works.
+
+### Business integration
+- Validation uses real pickup information.
+- Dispatch uses real partner information.
+- Verification uses real collection and delivery records.
+- Recycling uses real batch records.
+- EPR compliance uses real verified batch and ledger data.
+- Intelligence uses real database aggregates.
+- Live Logistics uses real or clearly labelled simulated journey events.
+
+### Safety
+- RBAC works.
+- Ownership checks work.
+- Existing business services remain authoritative.
+- EPR ledger remains immutable.
+- Rejected batch recovery remains auditable.
+- Simulations cannot create real financial credits.
+
+### User experience
+- Unified AI Intelligence Center.
+- All operational agents have focused workspaces.
+- Role-specific navigation works.
+- Light/Dark Mode works.
+- Mobile responsiveness works.
+- Loading and error states work.
+- No undefined values.
+- No fake metrics.
+- No placeholder operational functionality.
+
+### Quality
+- Backend tests pass.
+- Lint passes.
+- Production build passes.
+- Manual end-to-end test passes.
+- Existing features remain functional.
+
+---
+
+# 20. FINAL IMPLEMENTATION REPORT
+
+At the end, provide a detailed report with:
+
+1. Initial architecture audit.
+2. Existing functionality preserved.
+3. Phase 1 implementation status.
+4. Phase 2 implementation status.
+5. Phase 3 implementation status.
+6. Phase 4 implementation status.
+7. Phase 5 implementation status.
+8. Phase 6 implementation status.
+9. Phase 7 implementation status.
+10. Agent registry and routing.
+11. Database migrations.
+12. API endpoints.
+13. UI components.
+14. Security and RBAC.
+15. Gemini integration.
+16. Manual GPS functionality.
+17. Simulation functionality.
+18. Automated test results.
+19. Lint results.
+20. Production build results.
+21. Deployment requirements.
+22. Remaining limitations.
+23. Manual demonstration instructions.
+
+For each phase, clearly classify its status as:
+
+- COMPLETE AND TESTED.
+- IMPLEMENTED BUT NOT FULLY TESTED.
+- PARTIALLY IMPLEMENTED.
+- BLOCKED.
+- NOT IMPLEMENTED.
+
+Never use COMPLETE AND TESTED without actual verification.
+
+---
+
+# FINAL DIRECTIVE
+
+Transform the existing EcoTrack application into a cohesive, intelligent, end-to-end e-waste management ecosystem.
+
+The goal is not to create seven disconnected AI chatbots.
+
+The goal is to build one central AI intelligence platform with seven specialized agents that understand and assist the actual EcoTrack workflows.
+
+Prioritize real database integration, deterministic business rules, secure operations, reliable user experience, complete auditability and an impressive live demonstration.
+
+Implement all seven phases in the sequence defined above.
+
+Preserve the existing working application at every stage.
+
+Do not stop after creating agent cards or mock responses.
+
+Do not mark any phase complete until its acceptance criteria have been tested.
+
+Begin with the architecture audit and proceed through the implementation stages in order.

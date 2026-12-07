@@ -252,29 +252,53 @@ export async function ensureLogisticsDispatchSchema() {
       }
 
       if (
-        row.dispatch_exists &&
-        row.delivery_exists &&
-        row.events_exists &&
-        row.notifications_exists
+        !row.dispatch_exists ||
+        !row.delivery_exists ||
+        !row.events_exists ||
+        !row.notifications_exists
       ) {
-        return { applied: true, alreadyExisted: true };
+        const sqlPath = path.resolve(__dirname, '../../sql/007_logistics_dispatch.sql');
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
       }
 
-      const sqlPath = path.resolve(__dirname, '../../sql/007_logistics_dispatch.sql');
-      const sqlContent = fs.readFileSync(sqlPath, 'utf8');
-      const pool = getPool();
-      const client = await pool.connect();
-      try {
-        await client.query(sqlContent);
-      } finally {
-        client.release();
+      // Idempotently reconcile any pre-Stage-9 accepted pickups (status='ASSIGNED' with
+      // partner_accepted_at IS NOT NULL) so they carry canonical status='ACCEPTED' and
+      // matching dispatch_assignments state.
+      const syncSqlPath = path.resolve(
+        __dirname,
+        '../../sql/008_sync_accepted_pickup_status.sql'
+      );
+      if (fs.existsSync(syncSqlPath)) {
+        const syncSql = fs.readFileSync(syncSqlPath, 'utf8');
+        const pool = getPool();
+        const syncClient = await pool.connect();
+        try {
+          await syncClient.query(syncSql);
+        } finally {
+          syncClient.release();
+        }
       }
 
-      return { applied: true, alreadyExisted: false };
+      return {
+        applied: true,
+        alreadyExisted: Boolean(
+          row.dispatch_exists &&
+            row.delivery_exists &&
+            row.events_exists &&
+            row.notifications_exists
+        ),
+      };
     } catch (error) {
       logisticsSchemaPromise = null;
       console.error(
-        'Warning: Could not auto-apply 007_logistics_dispatch.sql:',
+        'Warning: Could not auto-apply Stage 9 logistics schema migrations:',
         error.message
       );
       return { applied: false, reason: error.message };
@@ -282,6 +306,290 @@ export async function ensureLogisticsDispatchSchema() {
   })();
 
   return logisticsSchemaPromise;
+}
+
+let batchRecoverySchemaPromise = null;
+
+/**
+ * Safely and idempotently applies backend/sql/009_recycling_batch_recovery.sql
+ * when the base schema is already initialized. Never alters or deletes existing
+ * recycling batches, collection records, or EPR ledger entries.
+ */
+export async function ensureBatchRecoverySchema() {
+  if (!isDatabaseConfigured()) {
+    return { applied: false, reason: 'not_configured' };
+  }
+
+  if (batchRecoverySchemaPromise) {
+    return batchRecoverySchemaPromise;
+  }
+
+  batchRecoverySchemaPromise = (async () => {
+    try {
+      const check = await query(
+        `SELECT
+           (to_regclass('public.recycling_batches') IS NOT NULL) AS base_exists,
+           (to_regclass('public.recycling_batch_recovery_authorizations') IS NOT NULL) AS auth_table_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'recycling_batches'
+               AND column_name = 'replaces_batch_id'
+           ) AS replaces_col_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'recycling_batches'
+               AND column_name = 'recovery_authorization_id'
+           ) AS auth_col_exists`
+      );
+      const row = check.rows[0];
+      if (!row?.base_exists) {
+        batchRecoverySchemaPromise = null;
+        return { applied: false, reason: 'schema_not_initialized' };
+      }
+
+      if (!row.auth_table_exists || !row.replaces_col_exists || !row.auth_col_exists) {
+        const sqlPath = path.resolve(
+          __dirname,
+          '../../sql/009_recycling_batch_recovery.sql'
+        );
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
+        return { applied: true, alreadyExisted: false };
+      }
+
+      return { applied: true, alreadyExisted: true };
+    } catch (error) {
+      batchRecoverySchemaPromise = null;
+      console.error(
+        'Warning: Could not auto-apply 009_recycling_batch_recovery.sql:',
+        error.message
+      );
+      return { applied: false, reason: error.message };
+    }
+  })();
+
+  return batchRecoverySchemaPromise;
+}
+
+let aiConversationSchemaPromise = null;
+
+/**
+ * Safely and idempotently applies backend/sql/010_ai_conversation_history.sql
+ * when the base schema is already initialized. If the database is unreachable
+ * or unconfigured, returns { applied: false } gracefully without throwing.
+ */
+export async function ensureAiConversationHistorySchema() {
+  if (!isDatabaseConfigured()) {
+    return { applied: false, reason: 'not_configured' };
+  }
+
+  if (aiConversationSchemaPromise) {
+    return aiConversationSchemaPromise;
+  }
+
+  aiConversationSchemaPromise = (async () => {
+    try {
+      const check = await query(
+        `SELECT
+           (to_regclass('public.users') IS NOT NULL) AS base_exists,
+           (to_regclass('public.ai_conversation_history') IS NOT NULL) AS ai_table_exists`
+      );
+      const row = check.rows[0];
+      if (!row?.base_exists) {
+        aiConversationSchemaPromise = null;
+        return { applied: false, reason: 'schema_not_initialized' };
+      }
+
+      if (!row.ai_table_exists) {
+        const sqlPath = path.resolve(
+          __dirname,
+          '../../sql/010_ai_conversation_history.sql'
+        );
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
+        return { applied: true, alreadyExisted: false };
+      }
+
+      // Scrub any historical rows where GEMINI_MODEL was accidentally set to an API key
+      await query(
+        `UPDATE ai_conversation_history
+         SET model_id = 'gemini-3.1-flash-lite (misconfigured GEMINI_MODEL redacted)',
+             error_code = 'MODEL_NOT_FOUND',
+             structured_response = COALESCE(
+               structured_response,
+               '{"error":true,"category":"MODEL_NOT_FOUND","code":"AI_MODEL_NOT_FOUND","httpStatus":404,"providerStatus":404,"providerCode":"INVALID_GEMINI_MODEL_ENV","sanitizedMessage":"GEMINI_MODEL environment variable was set to an API key instead of a Gemini model name.","model":"gemini-3.1-flash-lite","timedOut":false,"suggestedAction":"Resolved automatically by falling back to gemini-3.1-flash-lite. Update GEMINI_MODEL to gemini-3.1-flash-lite in Settings > Secrets."}'::jsonb
+             )
+         WHERE model_id LIKE 'AIza%'
+            OR model_id LIKE '%misconfigured GEMINI_MODEL redacted%'`
+      );
+
+      return { applied: true, alreadyExisted: true };
+    } catch (error) {
+      aiConversationSchemaPromise = null;
+      console.error(
+        'Warning: Could not auto-apply 010_ai_conversation_history.sql:',
+        error.message
+      );
+      return { applied: false, reason: error.message };
+    }
+  })();
+
+  return aiConversationSchemaPromise;
+}
+
+let pickupIdempotencySchemaPromise = null;
+
+/**
+ * Safely and idempotently applies backend/sql/011_pickup_idempotency_key.sql
+ * (`pickup_requests.idempotency_key` + partial unique index per citizen) when
+ * the base schema is already initialized. Never alters existing pickup rows.
+ */
+export async function ensurePickupIdempotencySchema() {
+  if (!isDatabaseConfigured()) {
+    return { applied: false, reason: 'not_configured' };
+  }
+
+  if (pickupIdempotencySchemaPromise) {
+    return pickupIdempotencySchemaPromise;
+  }
+
+  pickupIdempotencySchemaPromise = (async () => {
+    try {
+      const check = await query(
+        `SELECT
+           (to_regclass('public.pickup_requests') IS NOT NULL) AS table_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'pickup_requests'
+               AND column_name = 'idempotency_key'
+           ) AS column_exists`
+      );
+      const row = check.rows[0];
+      if (!row?.table_exists) {
+        pickupIdempotencySchemaPromise = null;
+        return { applied: false, reason: 'schema_not_initialized' };
+      }
+
+      if (!row.column_exists) {
+        const sqlPath = path.resolve(
+          __dirname,
+          '../../sql/011_pickup_idempotency_key.sql'
+        );
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
+        return { applied: true, alreadyExisted: false };
+      }
+
+      return { applied: true, alreadyExisted: true };
+    } catch (error) {
+      pickupIdempotencySchemaPromise = null;
+      console.error(
+        'Warning: Could not auto-apply 011_pickup_idempotency_key.sql:',
+        error.message
+      );
+      return { applied: false, reason: error.message };
+    }
+  })();
+
+  return pickupIdempotencySchemaPromise;
+}
+
+let liveLogisticsSchemaPromise = null;
+
+/**
+ * Safely and idempotently applies backend/sql/012_live_logistics_monitoring.sql
+ * when the base schema is already initialized. Never alters or deletes existing
+ * pickup requests, users, or logistics events.
+ */
+export async function ensureLiveLogisticsSchema() {
+  if (!isDatabaseConfigured()) {
+    return { applied: false, reason: 'not_configured' };
+  }
+
+  if (liveLogisticsSchemaPromise) {
+    return liveLogisticsSchemaPromise;
+  }
+
+  liveLogisticsSchemaPromise = (async () => {
+    try {
+      await ensureLogisticsDispatchSchema();
+      const check = await query(
+        `SELECT
+           (to_regclass('public.pickup_requests') IS NOT NULL) AS table_exists,
+           (to_regclass('public.partner_location_logs') IS NOT NULL) AS logs_table_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'users'
+               AND column_name = 'location_sharing_enabled'
+           ) AS sharing_col_exists,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'pickup_requests'
+               AND column_name = 'arrived_at_pickup_at'
+           ) AS arrived_col_exists`
+      );
+      const row = check.rows[0];
+      if (!row?.table_exists) {
+        liveLogisticsSchemaPromise = null;
+        return { applied: false, reason: 'schema_not_initialized' };
+      }
+
+      if (!row.logs_table_exists || !row.sharing_col_exists || !row.arrived_col_exists) {
+        const sqlPath = path.resolve(
+          __dirname,
+          '../../sql/012_live_logistics_monitoring.sql'
+        );
+        const sqlContent = fs.readFileSync(sqlPath, 'utf8');
+        const pool = getPool();
+        const client = await pool.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          client.release();
+        }
+        return { applied: true, alreadyExisted: false };
+      }
+
+      return { applied: true, alreadyExisted: true };
+    } catch (error) {
+      liveLogisticsSchemaPromise = null;
+      console.error(
+        'Warning: Could not auto-apply 012_live_logistics_monitoring.sql:',
+        error.message
+      );
+      return { applied: false, reason: error.message };
+    }
+  })();
+
+  return liveLogisticsSchemaPromise;
 }
 
 /**
@@ -293,3 +601,4 @@ export async function closePool() {
     poolInstance = null;
   }
 }
+

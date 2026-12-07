@@ -25,6 +25,8 @@ export default function Button({
       'bg-white text-[#123F46] border border-[#E2EAE9] hover:border-[#087F8C] hover:bg-[#F1F8F7] dark:bg-[#1B3037] dark:text-[#EAF3F3] dark:border-[#30464C] dark:hover:border-[#54D6BE] dark:hover:bg-[#16262C]',
     ghost:
       'bg-transparent text-[#25343A] hover:bg-[#E2EAE9]/60 hover:text-[#123F46] dark:text-[#A9BEC0] dark:hover:bg-[#1B3037] dark:hover:text-[#EAF3F3]',
+    danger:
+      'bg-red-700 text-white hover:bg-red-800 dark:bg-red-600 dark:text-white dark:hover:bg-red-500',
   };
 
   const sizeClasses = {

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Loader2,
   MapPin,
+  Bot,
 } from 'lucide-react';
 import WorkspaceShell from '../../components/layout/WorkspaceShell';
 import Card from '../../components/ui/Card';
@@ -23,6 +24,7 @@ import InputField from '../../components/ui/InputField';
 import DeviceTagInput from '../../components/ui/DeviceTagInput';
 import DeviceTagList from '../../components/ui/DeviceTagList';
 import LogisticsTimeline from '../../components/ui/LogisticsTimeline';
+import AiAssistantPanel from '../../components/ui/AiAssistantPanel';
 import { hydrateDevicesForEdit } from '../../utils/deviceItems';
 import {
   StatusNotice,
@@ -49,6 +51,7 @@ const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'request-pickup', label: 'Request Pickup', icon: PlusCircle },
   { id: 'my-requests', label: 'My Requests', icon: ClipboardList },
+  { id: 'ai-assistant', label: 'AI Assistant', icon: Bot },
   { id: 'profile', label: 'Profile', icon: User },
 ];
 
@@ -916,10 +919,10 @@ export default function CitizenDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
-                      Automatic Dispatch Location (Optional)
+                      Automatic Dispatch Location (Service Area &amp; Optional GPS)
                     </p>
                     <p className="text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
-                      Helps match the nearest available collection partner.
+                      Enter a Service Area (e.g., <span className="font-mono font-semibold">LPU</span>) so Stage 9 automatic dispatch and the Dispatch Agent can match collection partners even when GPS coordinates are omitted.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -959,8 +962,8 @@ export default function CitizenDashboard() {
 
                 <InputField
                   id="pickup-service-area"
-                  label="Service Area / Zone (Optional)"
-                  placeholder="e.g., Sector 18, Noida"
+                  label="Service Area / Zone (Recommended for Area-Based Dispatch)"
+                  placeholder="e.g., LPU or Sector 18, Noida"
                   value={pickupForm.serviceArea}
                   onChange={(val) =>
                     setPickupForm((prev) => ({ ...prev, serviceArea: val }))
@@ -1030,7 +1033,7 @@ export default function CitizenDashboard() {
                 <strong className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
                   01. Automatic Partner Dispatch:
                 </strong>{' '}
-                Your request is automatically matched to the nearest available collection partner based on location and active workload.
+                Your request is automatically matched to the nearest available collection partner based on location (or matching Service Area fallback) and active workload.
               </li>
               <li>
                 <strong className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
@@ -1095,6 +1098,22 @@ export default function CitizenDashboard() {
             </div>
           </dl>
         </Card>
+      )}
+
+      {/* EcoTrack AI Assistant Tab */}
+      {activeTab === 'ai-assistant' && (
+        <AiAssistantPanel
+          userRole={user?.role || 'CITIZEN'}
+          onPickupCreated={() => {
+            setPage(1);
+            loadPickups();
+          }}
+          onViewPickupTracking={(pickupId) => {
+            if (pickupId) {
+              handleViewDetails(pickupId);
+            }
+          }}
+        />
       )}
 
       {/* Tracking & Details Modal */}
@@ -1180,6 +1199,23 @@ export default function CitizenDashboard() {
                   {selectedPickup.pickupAddress}
                 </p>
               </div>
+              <div>
+                <p className="text-[#25343A]/65 dark:text-[#A9BEC0]">Service Area / Zone</p>
+                <p className="mt-1 font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                  {selectedPickup.serviceArea || 'Not Specified'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#25343A]/65 dark:text-[#A9BEC0]">GPS Coordinates</p>
+                <p className="mt-1 font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                  {selectedPickup.pickupLatitude !== null &&
+                  selectedPickup.pickupLatitude !== undefined &&
+                  selectedPickup.pickupLongitude !== null &&
+                  selectedPickup.pickupLongitude !== undefined
+                    ? `${selectedPickup.pickupLatitude}, ${selectedPickup.pickupLongitude}`
+                    : 'Not Provided'}
+                </p>
+              </div>
             </div>
 
             <div>
@@ -1194,8 +1230,15 @@ export default function CitizenDashboard() {
             </div>
 
             <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C]">
+              <LiveJourneyTracker
+                pickup={selectedPickup}
+                journeySummary={journeySummary}
+              />
+            </div>
+
+            <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C]">
               <h3 className="text-sm font-semibold text-[#123F46] dark:text-[#EAF3F3] mb-3">
-                End-to-End Logistics Timeline
+                Chronological 11-Milestone Logistics Timeline
               </h3>
               <LogisticsTimeline pickup={selectedPickup} events={timelineEvents} />
             </div>

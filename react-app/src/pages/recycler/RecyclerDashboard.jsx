@@ -11,12 +11,18 @@ import {
   FileCheck2,
   ShieldCheck,
   MapPin,
+  RotateCcw,
+  Bot,
+  Sparkles,
 } from 'lucide-react';
 import WorkspaceShell from '../../components/layout/WorkspaceShell';
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import InputField from '../../components/ui/InputField';
 import DeviceTagList from '../../components/ui/DeviceTagList';
+import AiAssistantPanel from '../../components/ui/AiAssistantPanel';
+import { RecyclingAgentReportCard } from '../../components/ui/Phase3To6AgentReportCards';
+import { analyzeRecyclingWithAi } from '../../services/aiService';
 import {
   StatusNotice,
   LoadingState,
@@ -37,12 +43,17 @@ import {
   getRecyclingBatchById,
   createRecyclingBatch,
   updateRecyclingBatch,
+  listRecyclerRecoveryAuthorizations,
+  getRecyclerRecoveryAuthorizationById,
+  createReplacementBatchFromAuthorization,
 } from '../../services/recyclerService';
 
 const NAV_ITEMS = [
   { id: 'deliveries', label: 'Incoming Deliveries', icon: PackageCheck },
   { id: 'batches', label: 'Recycling Batches', icon: Recycle },
+  { id: 'recovery', label: 'Authorized Reprocessing', icon: RotateCcw },
   { id: 'create-batch', label: 'Create Batch', icon: PlusCircle },
+  { id: 'ai-assistant', label: 'AI Assistant', icon: Bot },
   { id: 'profile', label: 'Facility Profile', icon: User },
 ];
 
@@ -122,6 +133,9 @@ export default function RecyclerDashboard() {
   });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState(null);
+  const [draftAiAnalysis, setDraftAiAnalysis] = useState(null);
+  const [draftAiLoading, setDraftAiLoading] = useState(false);
+  const [draftAiError, setDraftAiError] = useState(null);
 
   // Batch detail modal
   const [detailModal, setDetailModal] = useState({
@@ -130,6 +144,9 @@ export default function RecyclerDashboard() {
     error: null,
     batch: null,
   });
+  const [detailAiAnalysis, setDetailAiAnalysis] = useState(null);
+  const [detailAiLoading, setDetailAiLoading] = useState(false);
+  const [detailAiError, setDetailAiError] = useState(null);
 
   // Update batch modal
   const [editTarget, setEditTarget] = useState(null);
@@ -155,6 +172,33 @@ export default function RecyclerDashboard() {
   const [savingFacility, setSavingFacility] = useState(false);
   const [locatingFacility, setLocatingFacility] = useState(false);
   const [facilityError, setFacilityError] = useState(null);
+
+  // Authorized Reprocessing Recovery state
+  const [recoveryAuths, setRecoveryAuths] = useState([]);
+  const [recoveryPagination, setRecoveryPagination] = useState({
+    page: 1,
+    totalPages: 0,
+    totalItems: 0,
+  });
+  const [recoveryPage, setRecoveryPage] = useState(1);
+  const [recoveryStatusFilter, setRecoveryStatusFilter] = useState('');
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(null);
+  const [replacementModal, setReplacementModal] = useState({
+    open: false,
+    loading: false,
+    authorization: null,
+    error: null,
+  });
+  const [replacementForm, setReplacementForm] = useState({
+    batchCode: '',
+    processingMethod: '',
+    recoveredWeightKg: '',
+    residueWeightKg: '',
+    notes: '',
+  });
+  const [replacementSubmitError, setReplacementSubmitError] = useState(null);
+  const [creatingReplacement, setCreatingReplacement] = useState(false);
 
   const loadDeliveries = useCallback(
     async ({ signal } = {}) => {
@@ -245,12 +289,41 @@ export default function RecyclerDashboard() {
     }
   }, []);
 
+  const loadRecoveryAuthorizations = useCallback(
+    async ({ signal } = {}) => {
+      setRecoveryLoading(true);
+      setRecoveryError(null);
+      try {
+        const res = await listRecyclerRecoveryAuthorizations(
+          { page: recoveryPage, limit: 20, status: recoveryStatusFilter },
+          { signal }
+        );
+        setRecoveryAuths(res?.authorizations || []);
+        if (res?.pagination) {
+          setRecoveryPagination(res.pagination);
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          setRecoveryError(
+            formatApiErrorMessage(err, 'Unable to load authorized reprocessing records.')
+          );
+        }
+      } finally {
+        setRecoveryLoading(false);
+      }
+    },
+    [recoveryPage, recoveryStatusFilter]
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     if (activeTab === 'deliveries') {
       loadDeliveries({ signal: controller.signal });
     } else if (activeTab === 'batches') {
       loadBatches({ signal: controller.signal });
+      loadRecoveryAuthorizations({ signal: controller.signal });
+    } else if (activeTab === 'recovery') {
+      loadRecoveryAuthorizations({ signal: controller.signal });
     } else if (activeTab === 'create-batch') {
       loadEligibleCollections({ signal: controller.signal });
     } else if (activeTab === 'profile') {
@@ -261,6 +334,7 @@ export default function RecyclerDashboard() {
     activeTab,
     loadDeliveries,
     loadBatches,
+    loadRecoveryAuthorizations,
     loadEligibleCollections,
     loadFacilityProfile,
   ]);
@@ -440,7 +514,57 @@ export default function RecyclerDashboard() {
     }
   };
 
+  const handleAnalyzeDraftBatchWithAi = async () => {
+    setDraftAiError(null);
+    if (selectedRecordIds.length === 0) {
+      setDraftAiError('Select at least one VERIFIED collection record to analyze mass balance.');
+      return;
+    }
+    setDraftAiLoading(true);
+    try {
+      const res = await analyzeRecyclingWithAi({
+        question: 'Analyze mass balance, recovery percentage, residue ratio, and verification readiness for this draft recycling batch.',
+        draftBatch: {
+          batchCode: createForm.batchCode || 'DRAFT-BATCH',
+          totalInputWeightKg: Number(selectedTotalWeightKg.toFixed(3)),
+          recoveredWeightKg:
+            createForm.recoveredWeightKg === '' ? 0 : Number(createForm.recoveredWeightKg),
+          residueWeightKg:
+            createForm.residueWeightKg === '' ? 0 : Number(createForm.residueWeightKg),
+          processingMethod: createForm.processingMethod || '',
+          status: 'COMPLETED',
+          linkedCollectionCount: selectedRecordIds.length,
+        },
+      });
+      setDraftAiAnalysis(res?.data || null);
+    } catch (err) {
+      setDraftAiError(formatApiErrorMessage(err, 'Unable to run Recycling Agent analysis.'));
+    } finally {
+      setDraftAiLoading(false);
+    }
+  };
+
+  const handleAnalyzeSavedBatchWithAi = async (batch) => {
+    if (!batch?.id) return;
+    setDetailAiError(null);
+    setDetailAiLoading(true);
+    try {
+      const res = await analyzeRecyclingWithAi({
+        batchId: batch.id,
+        batchCode: batch.batchCode,
+        question: `Analyze mass balance, recovery yield, and verification readiness for batch ${batch.batchCode}.`,
+      });
+      setDetailAiAnalysis(res?.data || null);
+    } catch (err) {
+      setDetailAiError(formatApiErrorMessage(err, 'Unable to run Recycling Agent analysis.'));
+    } finally {
+      setDetailAiLoading(false);
+    }
+  };
+
   const handleViewBatch = async (batchId) => {
+    setDetailAiAnalysis(null);
+    setDetailAiError(null);
     setDetailModal({ open: true, loading: true, error: null, batch: null });
     try {
       const res = await getRecyclingBatchById(batchId);
@@ -493,12 +617,116 @@ export default function RecyclerDashboard() {
     }
   };
 
+  const openCreateReplacementModal = async (auth) => {
+    setReplacementSubmitError(null);
+    setReplacementForm({
+      batchCode: '',
+      processingMethod: auth.originalBatch?.processingMethod || '',
+      recoveredWeightKg: '',
+      residueWeightKg: '',
+      notes: '',
+    });
+    setReplacementModal({
+      open: true,
+      loading: true,
+      authorization: auth,
+      error: null,
+    });
+    try {
+      const res = await getRecyclerRecoveryAuthorizationById(auth.id);
+      const hydrated = res?.authorization || auth;
+      setReplacementForm({
+        batchCode: '',
+        processingMethod: hydrated.originalBatch?.processingMethod || '',
+        recoveredWeightKg: '',
+        residueWeightKg: '',
+        notes: '',
+      });
+      setReplacementModal({
+        open: true,
+        loading: false,
+        authorization: hydrated,
+        error: null,
+      });
+    } catch (err) {
+      setReplacementModal({
+        open: true,
+        loading: false,
+        authorization: auth,
+        error: formatApiErrorMessage(err, 'Unable to load authorization details.'),
+      });
+    }
+  };
+
+  const handleCreateReplacementSubmit = async (e) => {
+    e.preventDefault();
+    const auth = replacementModal.authorization;
+    if (!auth || creatingReplacement) return;
+    setReplacementSubmitError(null);
+
+    const inputWeightKg = Number(auth.originalBatch?.totalInputWeightKg ?? 0);
+    const recoveredVal =
+      replacementForm.recoveredWeightKg === '' ? 0 : Number(replacementForm.recoveredWeightKg);
+    const residueVal =
+      replacementForm.residueWeightKg === '' ? 0 : Number(replacementForm.residueWeightKg);
+
+    if (!Number.isFinite(recoveredVal) || recoveredVal < 0) {
+      setReplacementSubmitError('Recovered weight must be a non-negative number.');
+      return;
+    }
+    if (!Number.isFinite(residueVal) || residueVal < 0) {
+      setReplacementSubmitError('Residue weight must be a non-negative number.');
+      return;
+    }
+    if (Math.round((recoveredVal + residueVal) * 1000) / 1000 > inputWeightKg) {
+      setReplacementSubmitError(
+        `Recovered + residue weight cannot exceed verified input weight (${inputWeightKg.toFixed(2)} kg).`
+      );
+      return;
+    }
+
+    setCreatingReplacement(true);
+    setFeedback(null);
+    try {
+      const res = await createReplacementBatchFromAuthorization(auth.id, replacementForm);
+      setFeedback({
+        variant: 'success',
+        title: 'Replacement Batch Created',
+        message:
+          res?.message ||
+          `Replacement batch ${res?.batch?.batchCode} created in RECEIVED status.`,
+      });
+      setReplacementModal({
+        open: false,
+        loading: false,
+        authorization: null,
+        error: null,
+      });
+      await Promise.all([loadRecoveryAuthorizations(), loadBatches()]);
+      setActiveTab('batches');
+    } catch (err) {
+      setReplacementSubmitError(
+        formatApiErrorMessage(err, 'Failed to create replacement batch.')
+      );
+    } finally {
+      setCreatingReplacement(false);
+    }
+  };
+
   const refreshActiveTab = () => {
     if (activeTab === 'deliveries') loadDeliveries();
+    else if (activeTab === 'recovery') loadRecoveryAuthorizations();
     else if (activeTab === 'create-batch') loadEligibleCollections();
     else if (activeTab === 'profile') loadFacilityProfile();
-    else loadBatches();
+    else {
+      loadBatches();
+      loadRecoveryAuthorizations();
+    }
   };
+
+  const unusedRecoveryCount = recoveryAuths.filter(
+    (a) => a.status === 'AUTHORIZED' && !a.replacementBatch
+  ).length;
 
   const previewDiscrepancy =
     verifyTarget &&
@@ -727,6 +955,14 @@ export default function RecyclerDashboard() {
       {/* TAB 2: RECYCLING BATCHES */}
       {activeTab === 'batches' && (
         <>
+          {unusedRecoveryCount > 0 && (
+            <StatusNotice
+              variant="info"
+              title="Authorized Reprocessing Available"
+              message={`An administrator has authorized ${unusedRecoveryCount} rejected batch recovery request(s). Open the Authorized Reprocessing tab to create your linked replacement batch.`}
+            />
+          )}
+
           <StatusNotice
             variant="info"
             title="EPR Ledger Access Notice"
@@ -827,6 +1063,16 @@ export default function RecyclerDashboard() {
                               <span className="block font-sans font-normal text-[11px] text-[#25343A]/65 dark:text-[#A9BEC0]">
                                 {b.itemCount ?? 0} linked record(s)
                               </span>
+                              {b.replacesBatchCode && (
+                                <span className="block font-sans font-medium text-[11px] text-[#087F8C] dark:text-[#54D6BE]">
+                                  Replaces: {b.replacesBatchCode}
+                                </span>
+                              )}
+                              {b.replacementBatch?.batchCode && (
+                                <span className="block font-sans font-medium text-[11px] text-emerald-700 dark:text-emerald-400">
+                                  Replacement: {b.replacementBatch.batchCode} ({b.replacementBatch.status})
+                                </span>
+                              )}
                             </td>
                             <td className="py-4 px-6 text-right font-mono text-xs whitespace-nowrap">
                               {Number(b.totalInputWeightKg).toFixed(2)} kg
@@ -894,6 +1140,154 @@ export default function RecyclerDashboard() {
                     <span>Create Recycling Batch</span>
                   </Button>
                 }
+              />
+            )}
+          </Card>
+        </>
+      )}
+
+      {/* TAB 2B: AUTHORIZED REPROCESSING (ADMIN-AUTHORIZED BATCH RECOVERY) */}
+      {activeTab === 'recovery' && (
+        <>
+          <StatusNotice
+            variant="info"
+            title="Admin-Authorized Batch Recovery"
+            message="When an administrator authorizes reprocessing for an eligible rejected batch, you can create ONE linked replacement batch here. The original rejected batch remains preserved, and the replacement batch must complete RECEIVED → IN_PROGRESS → COMPLETED processing and independent Admin verification before EPR issuance."
+          />
+
+          {recoveryError && (
+            <StatusNotice
+              variant="error"
+              title="Unable to Load Authorized Reprocessing"
+              message={recoveryError}
+              onDismiss={() => setRecoveryError(null)}
+            />
+          )}
+
+          <Card padding="p-0" className="overflow-hidden">
+            <div className="p-6 border-b border-[#E2EAE9] dark:border-[#30464C] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                  Authorized Reprocessing
+                </h2>
+                <p className="text-xs text-[#25343A]/70 dark:text-[#A9BEC0] mt-0.5">
+                  Showing {recoveryAuths.length} of {recoveryPagination.totalItems || 0} authorization(s)
+                </p>
+              </div>
+              <select
+                value={recoveryStatusFilter}
+                onChange={(e) => {
+                  setRecoveryStatusFilter(e.target.value);
+                  setRecoveryPage(1);
+                }}
+                aria-label="Filter recovery authorizations by status"
+                className="px-2.5 py-1.5 text-xs bg-[#F1F8F7] dark:bg-[#16262C] text-[#25343A] dark:text-[#EAF3F3] rounded-lg border border-[#E2EAE9] dark:border-[#30464C]"
+              >
+                <option value="">All Statuses</option>
+                <option value="AUTHORIZED">Authorized (Unused)</option>
+                <option value="USED">Used (Replacement Created)</option>
+                <option value="REVOKED">Revoked</option>
+                <option value="EXPIRED">Expired</option>
+              </select>
+            </div>
+
+            {recoveryLoading ? (
+              <LoadingState label="Loading authorized reprocessing records..." />
+            ) : recoveryAuths.length > 0 ? (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#E2EAE9] dark:border-[#30464C] bg-[#F1F8F7]/60 dark:bg-[#16262C] text-xs font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                        <th className="py-3.5 px-6 whitespace-nowrap">Original Batch</th>
+                        <th className="py-3.5 px-6">Original Rejection Reason</th>
+                        <th className="py-3.5 px-6">Recovery Authorization Reason</th>
+                        <th className="py-3.5 px-6 whitespace-nowrap">Authorized By &amp; Date</th>
+                        <th className="py-3.5 px-6 text-right whitespace-nowrap">Input Weight</th>
+                        <th className="py-3.5 px-6 whitespace-nowrap">Status</th>
+                        <th className="py-3.5 px-6 text-right whitespace-nowrap">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2EAE9] dark:divide-[#30464C] text-xs">
+                      {recoveryAuths.map((auth) => {
+                        const canCreateReplacement =
+                          auth.status === 'AUTHORIZED' && !auth.replacementBatch;
+                        return (
+                          <tr
+                            key={auth.id}
+                            className="hover:bg-[#F1F8F7]/50 dark:hover:bg-[#16262C]/70"
+                          >
+                            <td className="py-4 px-6 font-mono font-semibold text-[#123F46] dark:text-[#EAF3F3] whitespace-nowrap">
+                              {auth.originalBatch?.batchCode}
+                              {auth.replacementBatch && (
+                                <span className="block font-sans font-medium text-[11px] text-emerald-700 dark:text-emerald-400">
+                                  → {auth.replacementBatch.batchCode} ({auth.replacementBatch.status})
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-4 px-6 max-w-[200px] text-[#25343A] dark:text-[#A9BEC0]">
+                              {auth.originalBatch?.reviewReason || '—'}
+                            </td>
+                            <td className="py-4 px-6 max-w-[220px] text-[#123F46] dark:text-[#EAF3F3]">
+                              {auth.recoveryReason}
+                            </td>
+                            <td className="py-4 px-6 whitespace-nowrap">
+                              <p className="font-medium text-[#123F46] dark:text-[#EAF3F3]">
+                                {auth.authorizedBy?.fullName || 'Administrator'}
+                              </p>
+                              <p className="font-mono text-[11px] text-[#25343A]/70 dark:text-[#A9BEC0]">
+                                {auth.authorizedAt
+                                  ? new Date(auth.authorizedAt).toLocaleString()
+                                  : '—'}
+                              </p>
+                            </td>
+                            <td className="py-4 px-6 text-right font-mono font-semibold whitespace-nowrap">
+                              {Number(auth.originalBatch?.totalInputWeightKg ?? 0).toFixed(2)} kg
+                            </td>
+                            <td className="py-4 px-6 whitespace-nowrap">
+                              <StatusIndicator status={auth.status} />
+                            </td>
+                            <td className="py-4 px-6 text-right whitespace-nowrap">
+                              {canCreateReplacement ? (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => openCreateReplacementModal(auth)}
+                                >
+                                  <PlusCircle className="w-3.5 h-3.5" />
+                                  <span>Create Replacement Batch</span>
+                                </Button>
+                              ) : auth.replacementBatch ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleViewBatch(auth.replacementBatch.id)}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View Replacement</span>
+                                </Button>
+                              ) : (
+                                <span className="text-[11px] text-[#25343A]/60 dark:text-[#A9BEC0]">
+                                  Unavailable
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationControls
+                  pagination={recoveryPagination}
+                  onPageChange={setRecoveryPage}
+                  disabled={recoveryLoading}
+                />
+              </>
+            ) : (
+              <EmptyState
+                title="No authorized reprocessing requests"
+                description="If an administrator authorizes recovery for one of your rejected batches, it will appear here so you can create a single linked replacement batch."
               />
             )}
           </Card>
@@ -1045,16 +1439,44 @@ export default function RecyclerDashboard() {
                 />
               </div>
 
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                fullWidth
-                disabled={creating || selectedRecordIds.length === 0}
-              >
-                {creating && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>Create Recycling Batch</span>
-              </Button>
+              <div className="space-y-2.5 pt-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  onClick={handleAnalyzeDraftBatchWithAi}
+                  disabled={draftAiLoading || selectedRecordIds.length === 0}
+                >
+                  {draftAiLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>Pre-Check Mass Balance with Recycling Agent</span>
+                </Button>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  fullWidth
+                  disabled={creating || selectedRecordIds.length === 0}
+                >
+                  {creating && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Create Recycling Batch</span>
+                </Button>
+              </div>
+
+              {draftAiError && <StatusNotice variant="error" message={draftAiError} />}
+              {draftAiAnalysis && (
+                <div className="pt-2">
+                  <RecyclingAgentReportCard
+                    structured={draftAiAnalysis.structured}
+                    verification={draftAiAnalysis.verification}
+                  />
+                </div>
+              )}
             </form>
           </Card>
         </div>
@@ -1179,6 +1601,11 @@ export default function RecyclerDashboard() {
             )}
           </Card>
         </div>
+      )}
+
+      {/* TAB: ECOTRACK AI ASSISTANT */}
+      {activeTab === 'ai-assistant' && (
+        <AiAssistantPanel userRole={user?.role || 'RECYCLER'} />
       )}
 
       {/* Inspect Delivery Modal */}
@@ -1470,6 +1897,77 @@ export default function RecyclerDashboard() {
               </div>
             </div>
 
+            {(detailModal.batch.verifiedBy ||
+              detailModal.batch.verifiedAt ||
+              detailModal.batch.reviewReason) && (
+              <div className="p-3 rounded-lg bg-[#F1F8F7] dark:bg-[#16262C] border border-[#E2EAE9] dark:border-[#30464C] space-y-1">
+                <p className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                  Administrator Review Audit
+                </p>
+                {(detailModal.batch.verifiedByName || detailModal.batch.verifiedBy) && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">Reviewed By:</span>{' '}
+                    <strong className="text-[#123F46] dark:text-[#EAF3F3]">
+                      {detailModal.batch.verifiedByName || detailModal.batch.verifiedBy}
+                    </strong>
+                  </p>
+                )}
+                {detailModal.batch.verifiedAt && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">Reviewed At:</span>{' '}
+                    <span className="font-mono">
+                      {new Date(detailModal.batch.verifiedAt).toLocaleString()}
+                    </span>
+                  </p>
+                )}
+                {detailModal.batch.reviewReason && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">Review Reason:</span>{' '}
+                    <strong className="text-[#123F46] dark:text-[#EAF3F3]">
+                      {detailModal.batch.reviewReason}
+                    </strong>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(detailModal.batch.replacesBatchId || detailModal.batch.replacementBatch) && (
+              <div className="p-3 rounded-lg bg-[#F1F8F7] dark:bg-[#16262C] border border-[#087F8C]/35 dark:border-[#54D6BE]/35 space-y-1">
+                <p className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                  Batch Recovery Relationship
+                </p>
+                {detailModal.batch.replacesBatchId && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">
+                      Replaces Rejected Batch:
+                    </span>{' '}
+                    <strong className="font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                      {detailModal.batch.replacesBatchCode || detailModal.batch.replacesBatchId}
+                    </strong>
+                  </p>
+                )}
+                {detailModal.batch.recoveryAuthorizationId && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">
+                      Recovery Authorization ID:
+                    </span>{' '}
+                    <span className="font-mono">{detailModal.batch.recoveryAuthorizationId}</span>
+                  </p>
+                )}
+                {detailModal.batch.replacementBatch && (
+                  <p>
+                    <span className="text-[#25343A]/65 dark:text-[#A9BEC0]">
+                      Linked Replacement Batch:
+                    </span>{' '}
+                    <strong className="font-mono text-[#123F46] dark:text-[#EAF3F3]">
+                      {detailModal.batch.replacementBatch.batchCode}
+                    </strong>{' '}
+                    ({detailModal.batch.replacementBatch.status})
+                  </p>
+                )}
+              </div>
+            )}
+
             {Array.isArray(detailModal.batch.items) && detailModal.batch.items.length > 0 && (
               <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C]">
                 <p className="font-semibold text-[#123F46] dark:text-[#EAF3F3] mb-2">
@@ -1498,6 +1996,35 @@ export default function RecyclerDashboard() {
                 </div>
               </div>
             )}
+
+            <div className="pt-3 border-t border-[#E2EAE9] dark:border-[#30464C] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-[#123F46] dark:text-[#EAF3F3]">
+                  AI Recycling Agent Mass-Balance Audit
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleAnalyzeSavedBatchWithAi(detailModal.batch)}
+                  disabled={detailAiLoading}
+                >
+                  {detailAiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>Analyze Batch with Recycling Agent</span>
+                </Button>
+              </div>
+              {detailAiError && <StatusNotice variant="error" message={detailAiError} />}
+              {detailAiAnalysis && (
+                <RecyclingAgentReportCard
+                  structured={detailAiAnalysis.structured}
+                  verification={detailAiAnalysis.verification}
+                />
+              )}
+            </div>
           </div>
         ) : null}
       </ModalFrame>
@@ -1590,6 +2117,137 @@ export default function RecyclerDashboard() {
             </Button>
           </div>
         </form>
+      </ModalFrame>
+
+      {/* Create Replacement Batch Modal (Authorized Reprocessing) */}
+      <ModalFrame
+        open={replacementModal.open}
+        title={
+          replacementModal.authorization
+            ? `Create Replacement Batch for ${replacementModal.authorization.originalBatch?.batchCode}`
+            : 'Create Replacement Batch'
+        }
+        subtitle="Replacement batches start in RECEIVED status, link to the preserved rejected batch without duplicating material allocations, and require normal Admin verification."
+        onClose={() => {
+          if (!creatingReplacement) {
+            setReplacementModal({
+              open: false,
+              loading: false,
+              authorization: null,
+              error: null,
+            });
+          }
+        }}
+        maxWidth="max-w-lg"
+      >
+        {replacementModal.loading ? (
+          <LoadingState label="Loading authorization details..." />
+        ) : replacementModal.error ? (
+          <StatusNotice variant="error" message={replacementModal.error} />
+        ) : replacementModal.authorization ? (
+          <form onSubmit={handleCreateReplacementSubmit} noValidate className="space-y-4 text-xs">
+            {replacementSubmitError && (
+              <StatusNotice variant="error" message={replacementSubmitError} />
+            )}
+
+            <div className="p-3 rounded-lg bg-[#F1F8F7] dark:bg-[#16262C] border border-[#E2EAE9] dark:border-[#30464C] space-y-1">
+              <p>
+                <strong className="text-[#123F46] dark:text-[#EAF3F3]">Original Rejected Batch:</strong>{' '}
+                <span className="font-mono font-semibold">
+                  {replacementModal.authorization.originalBatch?.batchCode}
+                </span>
+              </p>
+              <p>
+                <strong className="text-[#123F46] dark:text-[#EAF3F3]">Verified Input Weight (Locked):</strong>{' '}
+                <span className="font-mono font-semibold text-[#087F8C] dark:text-[#54D6BE]">
+                  {Number(
+                    replacementModal.authorization.originalBatch?.totalInputWeightKg ?? 0
+                  ).toFixed(2)}{' '}
+                  kg
+                </span>
+              </p>
+              <p>
+                <strong className="text-[#123F46] dark:text-[#EAF3F3]">Admin Recovery Reason:</strong>{' '}
+                {replacementModal.authorization.recoveryReason}
+              </p>
+            </div>
+
+            <InputField
+              id="replacement-batch-code"
+              label="Replacement Batch Code (Optional — auto-generated if empty)"
+              placeholder="e.g., DIST1-R1"
+              value={replacementForm.batchCode}
+              onChange={(val) =>
+                setReplacementForm((prev) => ({ ...prev, batchCode: val }))
+              }
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <InputField
+                id="replacement-recovered-weight"
+                label="Initial Recovered Weight (kg)"
+                type="number"
+                placeholder="0.00"
+                value={replacementForm.recoveredWeightKg}
+                onChange={(val) =>
+                  setReplacementForm((prev) => ({ ...prev, recoveredWeightKg: val }))
+                }
+              />
+              <InputField
+                id="replacement-residue-weight"
+                label="Initial Residue Weight (kg)"
+                type="number"
+                placeholder="0.00"
+                value={replacementForm.residueWeightKg}
+                onChange={(val) =>
+                  setReplacementForm((prev) => ({ ...prev, residueWeightKg: val }))
+                }
+              />
+            </div>
+
+            <InputField
+              id="replacement-method"
+              label="Processing Method"
+              placeholder="e.g., Manual dismantling and material sorting"
+              value={replacementForm.processingMethod}
+              onChange={(val) =>
+                setReplacementForm((prev) => ({ ...prev, processingMethod: val }))
+              }
+            />
+
+            <InputField
+              id="replacement-notes"
+              label="Reprocessing Notes (Optional)"
+              placeholder="Any intake or reprocessing notes..."
+              value={replacementForm.notes}
+              onChange={(val) =>
+                setReplacementForm((prev) => ({ ...prev, notes: val }))
+              }
+            />
+
+            <div className="pt-2 flex justify-end gap-2.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  setReplacementModal({
+                    open: false,
+                    loading: false,
+                    authorization: null,
+                    error: null,
+                  })
+                }
+                disabled={creatingReplacement}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={creatingReplacement}>
+                {creatingReplacement && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Create Replacement Batch</span>
+              </Button>
+            </div>
+          </form>
+        ) : null}
       </ModalFrame>
     </WorkspaceShell>
   );

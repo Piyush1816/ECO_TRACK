@@ -10,14 +10,19 @@
  */
 
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import { mountBackendApi } from './backend/src/app.js';
 import {
   closePool,
+  ensureAiConversationHistorySchema,
+  ensureBatchRecoverySchema,
+  ensureLiveLogisticsSchema,
   ensureLogisticsDispatchSchema,
   ensurePickupDeviceItemsSchema,
+  ensurePickupIdempotencySchema,
   isDatabaseConfigured,
 } from './backend/src/config/db.js';
 
@@ -33,15 +38,27 @@ const PORT = IS_PRODUCTION
   : 3000;
 const HOST = '0.0.0.0';
 
-async function startServer() {
-  if (isDatabaseConfigured()) {
+async function warmDatabaseSchemasInBackground() {
+  if (!isDatabaseConfigured()) {
+    return;
+  }
+  try {
     await ensurePickupDeviceItemsSchema();
     await ensureLogisticsDispatchSchema();
+    await ensureLiveLogisticsSchema();
+    await ensureBatchRecoverySchema();
+    await ensureAiConversationHistorySchema();
+    await ensurePickupIdempotencySchema();
+  } catch (err) {
+    console.warn('Background database schema warm-up notice:', err?.message || err);
   }
+}
 
+async function startServer() {
   const app = express();
+  const server = http.createServer(app);
 
-  // Mount all existing EcoTrack Stages 1–8 API routes under /api/v1
+  // Mount all existing EcoTrack Stages 1–9 & AI API routes under /api/v1
   mountBackendApi(app);
 
   if (!IS_PRODUCTION) {
@@ -50,7 +67,12 @@ async function startServer() {
       configFile: path.resolve(REACT_ROOT, 'vite.config.js'),
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr:
+          process.env.DISABLE_HMR === 'true'
+            ? false
+            : {
+                server,
+              },
       },
       appType: 'spa',
     });
@@ -73,13 +95,14 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, HOST, () => {
+  server.listen(PORT, HOST, () => {
     console.log(
       `EcoTrack full-stack server running on http://${HOST}:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`
     );
     console.log(
       `Same-origin API mounted at /api/v1 | PostgreSQL configured: ${isDatabaseConfigured() ? 'yes' : 'no (set DATABASE_URL secret)'}`
     );
+    warmDatabaseSchemasInBackground();
   });
 
   async function shutdown(signal) {

@@ -11,6 +11,7 @@ import adminRoutes from './routes/adminRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import bootstrapRoutes from './routes/bootstrapRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import aiRoutes from './routes/aiRoutes.js';
 import { notFoundHandler, errorHandler } from './middleware/errorMiddleware.js';
 
 function isSameOriginRequest(req, origin) {
@@ -79,6 +80,9 @@ export function mountBackendApi(app) {
 
   // Stage 9: Authenticated in-app notifications
   app.use('/api/v1/notifications', notificationRoutes);
+
+  // Phase 1 AI Foundation: Multi-Agent Orchestrator & Advisory Assistant routes
+  app.use('/api/v1/ai', aiRoutes);
 
   // Reference lookup routes (active e-waste categories)
   app.use('/api/v1/categories', categoryRoutes);

@@ -10,6 +10,11 @@ import {
   getRecyclerFacilityProfile,
   updateRecyclerFacilityProfile,
 } from '../services/recyclingService.js';
+import {
+  listRecoveryAuthorizations,
+  getRecoveryAuthorizationById,
+  createReplacementBatchFromAuthorization,
+} from '../services/batchRecoveryService.js';
 import { DELIVERY_STATUSES } from '../utils/constants.js';
 import { isValidUuid, isValidTextLength, parseValidWeightKg } from '../utils/validators.js';
 import { validateCoordinatePair } from '../utils/geo.js';
@@ -18,6 +23,10 @@ import {
   validateListRecyclingBatchesQuery,
   validateUpdateRecyclingBatchPayload,
 } from '../utils/recyclingValidators.js';
+import {
+  validateListRecoveryAuthorizationsQuery,
+  validateCreateReplacementBatchPayload,
+} from '../utils/batchRecoveryValidators.js';
 
 export async function createBatch(req, res, next) {
   try {
@@ -338,6 +347,86 @@ export async function patchFacilityProfile(req, res, next) {
     return res.status(200).json({
       message: 'Recycling facility profile updated successfully.',
       profile,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getRecyclerRecoveryAuthorizations(req, res, next) {
+  try {
+    const validation = validateListRecoveryAuthorizationsQuery(req.query);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await listRecoveryAuthorizations({
+      requester: req.user,
+      page: validation.data.page,
+      limit: validation.data.limit,
+      status: validation.data.status,
+      originalBatchId: validation.data.originalBatchId,
+    });
+
+    return res.status(200).json({
+      authorizations: result.items,
+      pagination: result.pagination,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getRecyclerRecoveryAuthorization(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid recovery authorization ID format. Expected a valid UUID.',
+      });
+    }
+
+    const authorization = await getRecoveryAuthorizationById({
+      requester: req.user,
+      authorizationId: id.trim().toLowerCase(),
+    });
+
+    return res.status(200).json({ authorization });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function createReplacementBatch(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid recovery authorization ID format. Expected a valid UUID.',
+      });
+    }
+
+    const validation = validateCreateReplacementBatchPayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await createReplacementBatchFromAuthorization({
+      recyclerId: req.user.id,
+      authorizationId: id.trim().toLowerCase(),
+      ...validation.data,
+    });
+
+    return res.status(201).json({
+      message: `Replacement batch ${result.batch.batchCode} created in RECEIVED status. Complete processing and submit for independent Admin verification before EPR issuance.`,
+      batch: result.batch,
+      authorization: result.authorization,
     });
   } catch (error) {
     return next(error);

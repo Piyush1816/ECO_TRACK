@@ -2,13 +2,18 @@ import {
   getPartnerLogisticsProfile,
   updatePartnerAvailability,
   updatePartnerLocation,
+  updatePartnerLocationSharing,
+  recordPartnerLiveLocationPing,
   getAssignedPartnerPickups,
   getAssignedPartnerPickupById,
   acceptPartnerAssignment,
   rejectPartnerAssignment,
   startPartnerPickup,
+  markPartnerArrivedAtPickup,
+  startPartnerCollectionAtPickup,
   recordPartnerCollection,
   startPartnerDelivery,
+  markPartnerArrivedAtRecycler,
   submitPartnerDelivery,
   getPartnerCollectionRecords,
   getPartnerCollectionRecordById,
@@ -17,6 +22,9 @@ import { isValidUuid } from '../utils/validators.js';
 import {
   validatePartnerAvailabilityPayload,
   validatePartnerLocationPayload,
+  validatePartnerLocationSharingPayload,
+  validatePartnerLiveLocationPingPayload,
+  validatePartnerMilestonePayload,
   validatePartnerPickupsQuery,
   validateAcceptAssignmentPayload,
   validateRejectAssignmentPayload,
@@ -82,6 +90,56 @@ export async function patchPartnerLocation(req, res, next) {
   }
 }
 
+export async function patchPartnerLocationSharing(req, res, next) {
+  try {
+    const validation = validatePartnerLocationSharingPayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await updatePartnerLocationSharing({
+      partnerId: req.user.id,
+      enabled: validation.data.enabled,
+    });
+
+    return res.status(200).json({
+      message: result.locationSharingEnabled
+        ? 'Browser GPS location sharing enabled for active pickup journeys.'
+        : 'Browser GPS location sharing paused.',
+      ...result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function postPartnerLocationPing(req, res, next) {
+  try {
+    const validation = validatePartnerLiveLocationPingPayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await recordPartnerLiveLocationPing({
+      partnerId: req.user.id,
+      ...validation.data,
+    });
+
+    return res.status(200).json({
+      message: 'Live GPS location recorded.',
+      ...result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function listAssignedPickups(req, res, next) {
   try {
     const validation = validatePartnerPickupsQuery(req.query);
@@ -99,6 +157,7 @@ export async function listAssignedPickups(req, res, next) {
 
     return res.status(200).json({
       pickups: result.items,
+      stageCounts: result.stageCounts,
       pagination: result.pagination,
     });
   } catch (error) {
@@ -359,4 +418,106 @@ export function rejectCollectionModification(req, res) {
     error:
       'Collection records cannot be modified or self-verified by collection partners after submission.',
   });
+}
+
+export async function markArrivedAtPickup(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid pickup request ID format. Expected a valid UUID.',
+      });
+    }
+
+    const validation = validatePartnerMilestonePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await markPartnerArrivedAtPickup({
+      partnerId: req.user.id,
+      pickupId: id.trim(),
+      notes: validation.data.notes,
+    });
+
+    return res.status(200).json({
+      message: result.alreadyRecorded
+        ? 'Arrival at pickup was already recorded.'
+        : 'Arrival at pickup location confirmed.',
+      ...result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function startCollectionAtPickup(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid pickup request ID format. Expected a valid UUID.',
+      });
+    }
+
+    const validation = validatePartnerMilestonePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await startPartnerCollectionAtPickup({
+      partnerId: req.user.id,
+      pickupId: id.trim(),
+      notes: validation.data.notes,
+    });
+
+    return res.status(200).json({
+      message: result.alreadyRecorded
+        ? 'Collection start was already recorded.'
+        : 'On-site e-waste collection and weighing started.',
+      ...result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function markArrivedAtRecycler(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        error: 'Invalid pickup request ID format. Expected a valid UUID.',
+      });
+    }
+
+    const validation = validatePartnerMilestonePayload(req.body);
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        details: validation.details,
+      });
+    }
+
+    const result = await markPartnerArrivedAtRecycler({
+      partnerId: req.user.id,
+      pickupId: id.trim(),
+      notes: validation.data.notes,
+    });
+
+    return res.status(200).json({
+      message: result.alreadyRecorded
+        ? 'Arrival at recycling centre was already recorded.'
+        : 'Arrival at designated recycling centre confirmed.',
+      ...result,
+    });
+  } catch (error) {
+    return next(error);
+  }
 }

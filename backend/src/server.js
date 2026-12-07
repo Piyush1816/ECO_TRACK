@@ -4,12 +4,14 @@ import {
   closePool,
   ensureLogisticsDispatchSchema,
   ensurePickupDeviceItemsSchema,
+  ensurePickupIdempotencySchema,
   isDatabaseConfigured,
 } from './config/db.js';
 
 if (isDatabaseConfigured()) {
   ensurePickupDeviceItemsSchema()
     .then(() => ensureLogisticsDispatchSchema())
+    .then(() => ensurePickupIdempotencySchema())
     .catch((err) => {
       console.error('Schema check warning:', err.message);
     });

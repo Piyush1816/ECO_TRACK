@@ -53,12 +53,89 @@ export async function createNotification(
 }
 
 /**
+ * Persists an in-app notification only if an identical notification (same userId, type,
+ * and relatedPickupId) does not already exist unread or within the deduplication window.
+ * Prevents duplicate notification spam during milestone refreshes or live journey scans.
+ */
+export async function createNotificationIfNotExists(
+  executor,
+  {
+    userId,
+    type,
+    title,
+    message,
+    relatedPickupId = null,
+    relatedDeliveryId = null,
+    dedupeWindowMinutes = 120,
+  }
+) {
+  if (!userId || !type || !title || !message) {
+    return { created: false, notification: null, deduplicated: false };
+  }
+
+  const run = executor?.query ? executor.query.bind(executor) : query;
+  const safeWindowMinutes = Math.max(1, Number(dedupeWindowMinutes) || 120);
+
+  try {
+    const existingRes = await run(
+      `SELECT id, user_id, type, title, message, related_pickup_id, related_delivery_id, is_read, read_at, created_at
+       FROM notifications
+       WHERE user_id = $1
+         AND type = $2
+         AND (
+           ($3::uuid IS NULL AND related_pickup_id IS NULL)
+           OR related_pickup_id = $3::uuid
+         )
+         AND (
+           is_read = FALSE
+           OR created_at >= NOW() - ($4::int * INTERVAL '1 minute')
+         )
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [userId, String(type).slice(0, 48), relatedPickupId, safeWindowMinutes]
+    );
+
+    if (existingRes.rows && existingRes.rows.length > 0) {
+      return {
+        created: false,
+        notification: existingRes.rows[0],
+        deduplicated: true,
+      };
+    }
+  } catch {
+    // If minimal mock executor does not support deduplication SELECT, proceed to insert
+  }
+
+  const created = await createNotification(executor, {
+    userId,
+    type,
+    title,
+    message,
+    relatedPickupId,
+    relatedDeliveryId,
+  });
+
+  return {
+    created: Boolean(created),
+    notification: created,
+    deduplicated: false,
+  };
+}
+
+/**
  * Notifies all active administrators (e.g. when no partner is available or
  * a delivery is rejected / requires manual intervention).
  */
 export async function notifyActiveAdmins(
   executor,
-  { type, title, message, relatedPickupId = null, relatedDeliveryId = null }
+  {
+    type,
+    title,
+    message,
+    relatedPickupId = null,
+    relatedDeliveryId = null,
+    deduplicate = false,
+  }
 ) {
   const run = executor?.query ? executor.query.bind(executor) : query;
   const adminsResult = await run(
@@ -71,15 +148,27 @@ export async function notifyActiveAdmins(
 
   const created = [];
   for (const admin of adminsResult.rows || []) {
-    const item = await createNotification(executor, {
-      userId: admin.id,
-      type,
-      title,
-      message,
-      relatedPickupId,
-      relatedDeliveryId,
-    });
-    if (item) created.push(item);
+    if (deduplicate) {
+      const res = await createNotificationIfNotExists(executor, {
+        userId: admin.id,
+        type,
+        title,
+        message,
+        relatedPickupId,
+        relatedDeliveryId,
+      });
+      if (res.notification) created.push(res.notification);
+    } else {
+      const item = await createNotification(executor, {
+        userId: admin.id,
+        type,
+        title,
+        message,
+        relatedPickupId,
+        relatedDeliveryId,
+      });
+      if (item) created.push(item);
+    }
   }
   return created;
 }

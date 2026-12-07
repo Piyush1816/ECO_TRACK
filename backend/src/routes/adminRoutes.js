@@ -7,12 +7,19 @@ import {
   processDispatchTimeouts,
   getLogisticsOverview,
   getLogisticsPartners,
+  patchLogisticsAutomation,
+  resolvePickupLogisticsException,
+  scanActiveLogisticsJourneys,
   getCollections,
   getCollection,
   reviewCollection,
   getRecyclingBatches,
   getRecyclingBatch,
   reviewBatch,
+  getBatchRecoveryEligibilityHandler,
+  authorizeBatchReprocessingHandler,
+  getAdminRecoveryAuthorizations,
+  getAdminRecoveryAuthorization,
   getUsers,
   updateUserRole,
   updateUserStatus,
@@ -27,26 +34,49 @@ const router = Router();
 // Every endpoint requires a valid Bearer JWT and PostgreSQL-verified ADMIN role.
 const requireAdmin = [authenticateToken, authorizeRoles(ROLES.ADMIN)];
 
-// Stage 9: Logistics overview, partner availability/workload & timeout processor
+// Stage 9 & Live Logistics: overview, partner availability/workload, automation control & journey scan
 router.get('/logistics/overview', ...requireAdmin, getLogisticsOverview);
 router.get('/logistics/partners', ...requireAdmin, getLogisticsPartners);
+router.patch('/logistics/automation', ...requireAdmin, patchLogisticsAutomation);
+router.post('/logistics/scan-journeys', ...requireAdmin, scanActiveLogisticsJourneys);
 router.post('/dispatch/process-timeouts', ...requireAdmin, processDispatchTimeouts);
 
-// Pickup management, partner assignment, history & retry auto-dispatch
+// Pickup management, partner assignment, history, exception resolution & retry auto-dispatch
 router.get('/pickups', ...requireAdmin, getPickups);
 router.get('/pickups/:id/history', ...requireAdmin, getPickupHistory);
 router.patch('/pickups/:id/assign', ...requireAdmin, assignPickup);
 router.post('/pickups/:id/retry-dispatch', ...requireAdmin, retryPickupDispatch);
+router.post('/pickups/:id/resolve-exception', ...requireAdmin, resolvePickupLogisticsException);
 
 // Collection record review & verification
 router.get('/collections', ...requireAdmin, getCollections);
 router.get('/collections/:id', ...requireAdmin, getCollection);
 router.patch('/collections/:id/review', ...requireAdmin, reviewCollection);
 
-// Recycling batch review & verification
+// Recycling batch review, verification & Admin-authorized batch recovery
 router.get('/recycling/batches', ...requireAdmin, getRecyclingBatches);
 router.get('/recycling/batches/:id', ...requireAdmin, getRecyclingBatch);
 router.patch('/recycling/batches/:id/review', ...requireAdmin, reviewBatch);
+router.get(
+  '/recycling/batches/:id/recovery-eligibility',
+  ...requireAdmin,
+  getBatchRecoveryEligibilityHandler
+);
+router.post(
+  '/recycling/batches/:id/authorize-reprocessing',
+  ...requireAdmin,
+  authorizeBatchReprocessingHandler
+);
+router.get(
+  '/recycling/recovery-authorizations',
+  ...requireAdmin,
+  getAdminRecoveryAuthorizations
+);
+router.get(
+  '/recycling/recovery-authorizations/:id',
+  ...requireAdmin,
+  getAdminRecoveryAuthorization
+);
 
 // User role & account status management
 router.get('/users', ...requireAdmin, getUsers);
